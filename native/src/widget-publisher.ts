@@ -41,7 +41,8 @@ export function connectSavedPlatformWidgets({
       restoreBoards();
       return;
     }
-    if (!mockPlan && !stations.isActive()) return;
+    // Suspension invalidates the app's timing anchor, but the widget has its own expiry.
+    if (!stations.isActive()) return;
     const observationNow = now();
     const wallNow = Date.now();
     const online = stations.isOnline();

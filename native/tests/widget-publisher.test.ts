@@ -83,6 +83,48 @@ it('extends the widget timeline when a successful fixture refresh has the same o
   }
 });
 
+it('preserves a fresh Pro board while inactive and refreshes it after resuming', async () => {
+  vi.useFakeTimers();
+  const fixture = fixtureRuntime('three-card-home', true);
+  const storage = { getItem: async () => null, setItem: async () => {} };
+  const preferences = createPreferences(storage, fixture.catalogue, Date.now, undefined, fixture.cards,
+    undefined, undefined, { mockPlans: true });
+  const stations = createStationOwner(fixture.transport, () => performance.now(), fixture.now);
+  const panel = vi.mocked(savedPlatformWidget.updateSnapshot);
+  const currentBoard = () => panel.mock.lastCall?.[0].pages[0]?.board;
+  const stop = connectSavedPlatformWidgets({
+    preferences, stations, catalogue: fixture.catalogue, discovery: createDiscovery(), now: fixture.now, synthetic: true,
+  });
+  try {
+    await preferences.load();
+    preferences.setMockPlan('pro');
+    const stationId = fixture.cards[0].stationId;
+    stations.own([stationId]);
+    await vi.advanceTimersByTimeAsync(0);
+    const fresh = currentBoard();
+    expect(panel.mock.lastCall?.[0].mockPlan).toBe('pro');
+    expect(fresh?.rows.length).toBeGreaterThan(0);
+    expect(fresh?.expiresAt).toBeGreaterThan(Date.now());
+    expect(fresh?.staleAt).toBeUndefined();
+    const publications = panel.mock.calls.length;
+
+    stations.setActive(false);
+    expect(stations.get(stationId).snapshot?.timing?.suspended).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(panel).toHaveBeenCalledTimes(publications);
+    expect(currentBoard()).toBe(fresh);
+
+    stations.setActive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stations.get(stationId).snapshot?.timing?.suspended).toBeUndefined();
+    expect(currentBoard()?.expiresAt).toBe((fresh?.expiresAt ?? 0) + 1_000);
+    expect(currentBoard()?.staleAt).toBeUndefined();
+  } finally {
+    stop();
+    stations.dispose();
+  }
+});
+
 it('publishes a single widget with only the current saved platforms using only the app’s station requests', async () => {
   vi.useFakeTimers();
   const fixture = fixtureRuntime('three-card-home', true);
@@ -150,9 +192,12 @@ it('publishes a bare Free lock and Pro pages without restoring cached boards on 
     expect(savedPlatformWidget.getTimeline).not.toHaveBeenCalled();
 
     preferences.setMockPlan('pro');
+    expect(panel).toHaveBeenCalledOnce();
+    stations.setActive(true);
     expect(panel.mock.lastCall?.[0]).toMatchObject({ mockPlan: 'pro', apiOrigin: 'https://www.tfl.gov.uk' });
     expect(panel.mock.lastCall?.[0].pages.map(({ key }) => key)).toEqual(fixture.cards.map(selectionKey));
 
+    stations.setActive(false);
     preferences.setMockPlan('free');
     expect(panel.mock.calls.map(([config]) => config.mockPlan)).toEqual(['free', 'pro', 'free']);
     expect(panel.mock.lastCall?.[0]).toEqual({ mockPlan: 'free', pages: [] });
@@ -183,6 +228,7 @@ it('discards an in-flight widget snapshot restore after downgrade', async () => 
   try {
     await preferences.load();
     expect(savedPlatformWidget.getTimeline).toHaveBeenCalledOnce();
+    stations.setActive(false);
     preferences.setMockPlan('free');
     expect(panel.mock.lastCall?.[0]).toEqual({ mockPlan: 'free', pages: [] });
     const selection = fixture.cards[0];
