@@ -54,15 +54,20 @@ Run the offline proof first from the repository root.
 python3 -m pytest -q tests/release/test_capture_tfl_arrivals.py
 ```
 
+The current approved allowance is **zero live capture attempts**. Current runtime logs and shared-key usage evidence are unavailable, so there is no verified headroom.
+
 After verifying the workload allowance, set `TFL_API_KEY` through the environment and set `TFL_CAPTURE_ALLOWANCE` to the number of attempts reserved for the capture. The example makes at most three attempts if that headroom is available.
 
 ```sh
 python3 scripts/capture-tfl-arrivals.py --live \
   --line northern --stop 940GZZLUCTN \
+  --candidate all-lines-at-stop \
   --available-headroom "${TFL_CAPTURE_ALLOWANCE:?Set the reviewed attempts-per-minute allowance}" \
   --output /tmp/tfl-northern-camden.json
 ```
 
+The example samples every line returned by the exact Camden Town stop endpoint between two Northern line-and-stop requests. The default, `--candidate whole-line`, samples the whole Northern line instead.
+
 Repeat `--stop` within one invocation for other reviewed stops so they share the same rolling budget. Run only one capture process at a time. After any invocation ends, including a successful run or an interrupted run, wait at least 60 seconds before starting another. The runner tracks attempts only within a single process, so this pause lets every previous attempt age out. Confirm the shared-key allowance still holds before restarting. On HTTP 429 (rate limit), keep the partial result and wait for the longer of the 60-second pause or the recorded Retry-After cooldown. Review total workload and establish spare capacity before resuming, including when TfL provides no valid delay.
 
-The manifest identifies the format version, UTC capture time, and ordered triads. Each triad identifies the line and stop and contains the before-stop, whole-line, and after-stop samples, plus elapsed milliseconds for the triad. Each sample records UTC start and completion times, HTTP status, duration, response byte count, body classification, sanitized Retry-After when applicable, and a limited set of prediction fields. A body read failure is marked `read-error` and retains the HTTP status, with zero retained bytes and no prediction records. Exclude triads with a read failure from departure comparisons and include the failed attempt in usage totals. A stopped run adds a reason and may contain an incomplete triad. Keep manifests outside the repository until reviewed for release evidence.
+The manifest identifies the format version, UTC capture time, and ordered triads. Each triad identifies the line and stop and contains the ordered `before`, candidate, and `after` samples, plus elapsed milliseconds for the triad. The middle sample kind is `line` for the whole-line endpoint or `all_lines_at_stop` for the stop-wide endpoint. A stop-wide sample retains redacted predictions for every returned service line so NB-59 can assess the response and compare the selected line during offline replay. Each sample records UTC start and completion times, HTTP status, duration, response byte count, body classification, sanitized Retry-After when applicable, and a limited set of prediction fields. A body read failure is marked `read-error` and retains the HTTP status, with zero retained bytes and no prediction records. Exclude triads with a read failure from departure comparisons and include the failed attempt in usage totals. A stopped run adds a reason and may contain an incomplete triad. Keep manifests outside the repository until reviewed for release evidence.
