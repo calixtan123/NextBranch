@@ -1,6 +1,7 @@
 /** Server-only TfL transport, bounded requests, and validated upstream payloads. */
 import "server-only";
 
+import { randomUUID } from "node:crypto";
 import {
   parseArrivals,
   timetableSchema,
@@ -9,19 +10,24 @@ import {
   type Timetable,
   type Topology,
 } from "@/lib/northern/schemas";
-import { recordServerDiagnostic, recordTflFetchAttempt, type DiagnosticOperation } from "./diagnostics";
+import { createCoordinatedCache, ARRIVAL_POLICY, type SharedReadOptions } from "./coordinated-cache";
+import {
+  ADMISSION_SEND_MS,
+  COOLDOWN_FALLBACK_MS,
+  createRedisCoordination,
+  keyFingerprint,
+  quotaPolicy,
+  RESERVATION_SEND_MS,
+  type Admission,
+  type CooldownDelay,
+  type CoordinationStore,
+  type Traffic,
+} from "./coordination";
+import { recordServerDiagnostic, recordTflCoordination, recordTflFetchAttempt, type DiagnosticOperation } from "./diagnostics";
+import { interrupted, TflError, unavailable } from "./errors";
+import { checkSendDeadline, requestTflOnce, ReservationExpired } from "./single-request";
 
-/** Classifies safe, public failures without including credential-bearing URLs. */
-export class TflError extends Error {
-  constructor(
-    public readonly code: "config" | "upstream" | "topology" | "timetable",
-    message: string,
-    public readonly upstreamStatus?: number,
-  ) {
-    super(message);
-    this.name = "TflError";
-  }
-}
+export { TflError } from "./errors";
 
 const BASE_URL = "https://api.tfl.gov.uk";
 const TOPOLOGY_REVALIDATE_SECONDS = 43_200;
@@ -34,9 +40,19 @@ const ARRIVALS_CACHE_TTL_MS = 10_000;
 const ARRIVALS_CACHE_CAPACITY = 256;
 
 /** Validated feed data with its original successful fetch-completion time. */
-export type ArrivalsFeed = { arrivals: Arrival[]; fetchedAt: string };
+export type ArrivalsFeed = { arrivals: Arrival[]; fetchedAt: string; freshness?: "stale" };
+export type ArrivalReadOptions = SharedReadOptions & { priority?: "foreground" | "background" };
+
+type Attempt = {
+  authorize: () => Promise<void>;
+  onRateLimit: (retryAfter: string | null) => Promise<void>;
+  onReservationExpired: () => void;
+};
+type Transport = { key: string; fetcher?: typeof fetch; attempt: Attempt };
+
 const inFlightArrivals = new Map<string, Promise<ArrivalsFeed>>();
 const completedArrivals = new Map<string, ArrivalsFeed>();
+const localCooldowns = new Map<string, { pending: number; untilMs: number }>();
 
 /** Fetch a complete payload before the deadline or caller cancellation. */
 async function get(
@@ -44,8 +60,9 @@ async function get(
   operation: DiagnosticOperation,
   cache: "live" | "topology" = "topology",
   callerSignal?: AbortSignal,
+  transport?: Transport,
 ): Promise<unknown> {
-  const key = process.env.TFL_API_KEY;
+  const key = transport?.key ?? process.env.TFL_API_KEY;
   if (!key) throw new TflError("config", "TfL configuration is unavailable");
 
   const separator = path.includes("?") ? "&" : "?";
@@ -57,6 +74,7 @@ async function get(
   // An owned timer can be cleared on completion; AbortSignal.timeout cannot.
   const timer = setTimeout(() => deadline.abort(), TFL_REQUEST_TIMEOUT_MS);
   let onAbort: (() => void) | undefined;
+  let cooldown: Promise<void> | undefined;
   try {
     signal.throwIfAborted();
     const aborted = new Promise<never>((_resolve, reject) => {
@@ -67,27 +85,46 @@ async function get(
     // Promise.race also observes late transport rejection after cancellation.
     const payload = (async () => {
       signal.throwIfAborted();
-      recordTflFetchAttempt(operation);
-      const response = await fetch(url, {
-        ...(cache === "topology"
-          ? { next: { revalidate: TOPOLOGY_REVALIDATE_SECONDS } }
-          : { cache: "no-store" as const }),
-        signal,
-      });
+      const sendBy = transport ? performance.now() + RESERVATION_SEND_MS : Infinity;
+      if (transport) await transport.attempt.authorize();
+      const onSend = () => recordTflFetchAttempt(operation);
+      let response;
+      if (transport && !transport.fetcher) {
+        response = await requestTflOnce(url, signal, sendBy, onSend);
+      } else {
+        const options = {
+          ...(cache === "topology" && !transport
+            ? { next: { revalidate: TOPOLOGY_REVALIDATE_SECONDS } }
+            : { cache: "no-store" as const }),
+          redirect: "error" as const,
+          signal,
+        };
+        checkSendDeadline(signal, sendBy);
+        const pending = (transport?.fetcher ?? fetch)(url, options);
+        onSend();
+        response = await pending;
+      }
       signal.throwIfAborted();
-      if (!response.ok)
+      if (!response.ok) {
+        if (response.status === 429 && transport) {
+          cooldown = transport.attempt.onRateLimit(response.headers.get("Retry-After"));
+        }
         throw new TflError("upstream", `TfL upstream status ${response.status}`, response.status);
+      }
       return response.json();
     })();
     return await Promise.race([payload, aborted]);
   } catch (error) {
+    if (error instanceof ReservationExpired) transport?.attempt.onReservationExpired();
     const normalized = signal.aborted || ((error instanceof DOMException || error instanceof Error) && ["AbortError", "TimeoutError"].includes(error.name))
-      ? new TflError("upstream", "TfL request was interrupted")
+      ? interrupted()
       : error;
     throw normalized;
   } finally {
     clearTimeout(timer);
     if (onAbort) signal.removeEventListener("abort", onAbort);
+    // Hold the owner for a 429 already observed, independently of its HTTP deadline.
+    if (cooldown) await cooldown;
   }
 }
 
@@ -105,12 +142,17 @@ async function diagnose<T>(operation: DiagnosticOperation, work: () => Promise<T
   }
 }
 
-async function fetchArrivals(lineId: string, id: string, signal?: AbortSignal): Promise<Arrival[]> {
+async function fetchArrivals(lineId: string, id: string, signal?: AbortSignal, transport?: Transport): Promise<Arrival[]> {
   return diagnose("arrivals", async () => {
     try {
-      return parseArrivals(
-        await get(`/Line/${encodeURIComponent(lineId)}/Arrivals/${encodeURIComponent(id)}`, "arrivals", "live", signal),
-      ).filter((arrival) => arrival.naptanId === id && arrival.lineId === lineId);
+      const arrivals = parseArrivals(
+        await get(`/Line/${encodeURIComponent(lineId)}/Arrivals/${encodeURIComponent(id)}`, "arrivals", "live", signal, transport),
+      );
+      const exact = arrivals.filter(arrival => arrival.naptanId === id && arrival.lineId === lineId);
+      if (arrivals.length && !exact.length) {
+        throw new TflError("upstream", "TfL arrivals did not match the requested feed");
+      }
+      return exact;
     } catch (error) {
       if (error instanceof TflError) throw error;
       throw new TflError("upstream", "TfL arrivals payload invalid");
@@ -118,51 +160,10 @@ async function fetchArrivals(lineId: string, id: string, signal?: AbortSignal): 
   });
 }
 
-/**
- * Fetches and validates the Northern arrival snapshot for one station.
- *
- * Successful exact feeds are reused for ten seconds. Concurrent cache misses
- * without caller cancellation share their upstream work.
- *
- * Parameters
- * ----------
- * id : str
- *     TfL's station identifier.
- * signal : AbortSignal, optional
- *     A caller-specific cancellation signal. Calls with this signal are not shared
- *     because one caller must not cancel another caller's request.
-
- * Returns
- * -------
- * Promise[Arrival[]]
- *     Validated arrivals for the requested station.
- */
-export function getArrivals(id: string, signal?: AbortSignal): Promise<Arrival[]> {
+export async function getArrivals(id: string, signal?: AbortSignal): Promise<Arrival[]> {
   return getLineArrivals("northern", id, signal);
 }
 
-/**
- * Fetches one exact line/stop feed with bounded successful-result reuse.
- *
- * Parameters
- * ----------
- * lineId : string
- *     Exact TfL line identifier selected by the verified capability boundary.
- * id : string
- *     Published service stop-area identifier.
- * signal : AbortSignal, optional
- *     Caller cancellation. These requests are isolated from shared requests.
- *
- * Returns
- * -------
- * Promise[Arrival[]]
- *     Validated records belonging to both the requested line and stop area.
- *
- * Raises
- * ------
- * TflError
- *     For configuration, transport, timeout or malformed upstream payloads.
- */
 export async function getLineArrivals(lineId: string, id: string, signal?: AbortSignal): Promise<Arrival[]> {
   return (await getLineArrivalsFeed(lineId, id, signal)).arrivals;
 }
@@ -187,33 +188,10 @@ async function fetchArrivalsFeed(key: string, lineId: string, id: string, signal
   return feed;
 }
 
-/**
- * Fetches an exact feed with its original successful source time.
- *
- * Parameters
- * ----------
- * lineId : string
- *     Verified exact TfL line identifier.
- * id : string
- *     Published service stop-area identifier.
- * signal : AbortSignal, optional
- *     Caller cancellation. Cache misses with signals own isolated upstream calls.
- *
- * Returns
- * -------
- * Promise[ArrivalsFeed]
- *     An independent copy of validated arrivals and original fetchedAt time.
- *     Successful empty feeds are reused too. Entries expire at ten seconds and
- *     the oldest inserted success is evicted above 256 completed feed entries.
- *
- * Raises
- * ------
- * TflError
- *     For cancellation, configuration, transport, timeout or invalid payloads.
- */
-export async function getLineArrivalsFeed(lineId: string, id: string, signal?: AbortSignal): Promise<ArrivalsFeed> {
+/** Uncoordinated cache retained for local development and explicit legacy beta deployments. */
+async function legacyLineArrivalsFeed(lineId: string, id: string, signal?: AbortSignal): Promise<ArrivalsFeed> {
   if (signal?.aborted) throw new TflError("upstream", "TfL request was interrupted");
-  const key = JSON.stringify([lineId, id]);
+  const key = JSON.stringify([keyFingerprint(process.env.TFL_API_KEY ?? ""), lineId, id]);
   const cached = completedArrivals.get(key);
   if (cached && Date.now() - Date.parse(cached.fetchedAt) < ARRIVALS_CACHE_TTL_MS) return copyFeed(cached);
   completedArrivals.delete(key);
@@ -231,13 +209,16 @@ export async function getLineArrivalsFeed(lineId: string, id: string, signal?: A
   return copyFeed(await request);
 }
 
-/** Fetches the route sequence using Next's bounded server cache. */
-export async function getRoutes(signal?: AbortSignal): Promise<Topology[]> {
+async function fetchRoutes(signal?: AbortSignal, transport?: Transport): Promise<Topology[]> {
   return diagnose("topology", async () => {
     try {
-      const raw = await get("/Line/northern/Route/Sequence/all", "topology", "topology", signal);
+      const raw = await get("/Line/northern/Route/Sequence/all", "topology", "topology", signal, transport);
       const values = Array.isArray(raw) ? raw : [raw];
-      return values.map((value) => topologySchema.parse(value));
+      const topology = values.map(value => topologySchema.parse(value));
+      if (transport && !topology.some(value => value.orderedLineRoutes.length)) {
+        throw new TflError("topology", "TfL route topology was unusable");
+      }
+      return topology;
     } catch (error) {
       if (error instanceof TflError) throw error;
       throw new TflError("topology", "TfL route payload invalid");
@@ -245,11 +226,11 @@ export async function getRoutes(signal?: AbortSignal): Promise<Topology[]> {
   });
 }
 
-/** Fetches the selected pair's timetable using the bounded server cache. */
-export async function getTimetable(
+async function fetchTimetable(
   from: string,
   to: string,
   signal?: AbortSignal,
+  transport?: Transport,
 ): Promise<Timetable> {
   return diagnose("timetable", async () => {
     try {
@@ -259,6 +240,7 @@ export async function getTimetable(
           "timetable",
           "topology",
           signal,
+          transport,
         ),
       );
       if (timetable.timetable.departureStopId !== from)
@@ -272,4 +254,195 @@ export async function getTimetable(
       throw new TflError("timetable", "TfL timetable payload invalid");
     }
   });
+}
+
+
+function retryDelay(value: string | null): CooldownDelay {
+  const text = value?.trim();
+  if (!text) return {};
+  if (/^\d+$/.test(text)) {
+    const seconds = Number(text);
+    return Number.isSafeInteger(seconds * 1_000) && seconds * 1_000 < 8_000_000_000_000_000
+      ? { seconds } : {};
+  }
+  // Require an HTTP-date, so malformed numeric strings never become dates.
+  if (!/^(?:[A-Z]{3}, \d{2} [A-Z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT|[A-Z]+, \d{2}-[A-Z]{3}-\d{2} \d{2}:\d{2}:\d{2} GMT|[A-Z]{3} [A-Z]{3} [ \d]\d \d{2}:\d{2}:\d{2} \d{4})$/i.test(text)) return {};
+  const untilMs = Date.parse(text);
+  return Number.isFinite(untilMs) ? { untilMs } : {};
+}
+
+/** Keep retries bounded even when an injected store fails to settle. */
+async function writeCooldown(store: CoordinationStore, delay: CooldownDelay, writeId: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(unavailable()), ADMISSION_SEND_MS);
+    });
+    await Promise.race([store.cooldown(delay, writeId), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function createCoordinatedTflClient({
+  key, store, outsideReserve = 0, fetcher, now = Date.now,
+}: {
+  key: string;
+  store: CoordinationStore;
+  outsideReserve?: number;
+  fetcher?: typeof fetch;
+  now?: () => number;
+}) {
+  if (!key) throw new TflError("config", "TfL configuration is unavailable");
+  const quota = quotaPolicy(outsideReserve);
+  const load = createCoordinatedCache(store, now);
+  const auxiliaryPolicy = { freshMs: TOPOLOGY_REVALIDATE_SECONDS * 1_000, retainMs: TOPOLOGY_REVALIDATE_SECONDS * 1_000 };
+
+  const keyId = keyFingerprint(key);
+  function locallyCooling(): boolean {
+    const cooling = localCooldowns.get(keyId);
+    if (!cooling) return false;
+    if (cooling.pending || cooling.untilMs > now()) return true;
+    localCooldowns.delete(keyId);
+    return false;
+  }
+
+  async function persistCooldown(value: string | null, operation: DiagnosticOperation, traffic: Traffic) {
+    const delay = retryDelay(value);
+    const observedAt = now();
+    const duration = delay.seconds !== undefined
+      ? delay.seconds * 1_000
+      : (delay.untilMs ?? -1) - observedAt;
+    const untilMs = observedAt + (duration < 0 ? COOLDOWN_FALLBACK_MS : duration);
+    const current = localCooldowns.get(keyId) ?? { pending: 0, untilMs: 0 };
+    localCooldowns.set(keyId, current);
+    current.pending++;
+    const writeId = randomUUID();
+    try {
+      for (const attempt of [1, 2]) {
+        try {
+          await writeCooldown(store, delay, writeId);
+          recordTflCoordination(operation, traffic, "cooldown");
+          return;
+        } catch {
+          recordTflCoordination(operation, traffic, "store_unavailable");
+          if (attempt === 2) current.untilMs = Math.max(current.untilMs, untilMs);
+        }
+      }
+    } finally {
+      current.pending--;
+      if (!current.pending && current.untilMs <= now()) localCooldowns.delete(keyId);
+    }
+  }
+
+  function read<T>(
+    identity: string[], operation: DiagnosticOperation, traffic: Traffic, options: SharedReadOptions,
+    source: (transport: Transport) => Promise<T>,
+  ) {
+    const cacheKey = JSON.stringify(identity);
+    return load({
+      key: cacheKey, policy: operation === "arrivals" ? ARRIVAL_POLICY : auxiliaryPolicy,
+      operation, traffic, options, source: (token) => source({
+        key, fetcher, attempt: {
+          authorize: async () => {
+            if (locallyCooling()) {
+              recordTflCoordination(operation, traffic, "cooldown");
+              throw unavailable();
+            }
+            let outcome: Admission;
+            try {
+              outcome = await store.admit(quota, traffic, cacheKey, token);
+            } catch {
+              recordTflCoordination(operation, traffic, "store_unavailable");
+              throw unavailable();
+            }
+            if (outcome === "allowed" && locallyCooling()) outcome = "cooldown";
+            if (outcome === "allowed") return;
+            recordTflCoordination(operation, traffic, outcome);
+            throw unavailable();
+          },
+          onRateLimit: value => persistCooldown(value, operation, traffic),
+          onReservationExpired: () => recordTflCoordination(operation, traffic, "reservation_expired"),
+        },
+      }),
+    });
+  }
+
+  return {
+    async getLineArrivalsFeed(lineId: string, id: string, options: ArrivalReadOptions = {}): Promise<ArrivalsFeed> {
+      const priority = options.priority === "background" ? "background" : "arrivals";
+      const { data, ...meta } = await read(["arrivals", lineId, id], "arrivals", priority, options,
+        transport => fetchArrivals(lineId, id, undefined, transport));
+      return { arrivals: data, ...meta };
+    },
+    async getRoutes(options: SharedReadOptions = {}): Promise<Topology[]> {
+      return (await read(["topology"], "topology", "other", options,
+        transport => fetchRoutes(undefined, transport))).data;
+    },
+    async getTimetable(from: string, to: string, options: SharedReadOptions = {}): Promise<Timetable> {
+      return (await read(["timetable", from, to], "timetable", "other", options,
+        transport => fetchTimetable(from, to, undefined, transport))).data;
+    },
+  };
+}
+
+/** Deployment settings stay entirely on the server. The old credential preserves the migration path. */
+function configuredClient() {
+  const configurationError = () => new TflError("config", "TfL configuration is unavailable");
+  const mode = process.env.NEXTBRANCH_TFL_COORDINATION;
+  const key = process.env.TFL_COORDINATED_API_KEY;
+  const url = process.env.TFL_COORDINATION_REDIS_URL;
+  const token = process.env.TFL_COORDINATION_REDIS_TOKEN;
+  const reserve = process.env.TFL_COORDINATION_OUTSIDE_RESERVE;
+  if (mode === "redis") {
+    if (!key || key === process.env.TFL_API_KEY || !url || !token || (reserve && !/^\d+$/.test(reserve))) {
+      throw configurationError();
+    }
+    try {
+      return createCoordinatedTflClient({
+        key, outsideReserve: reserve ? Number(reserve) : 0,
+        store: createRedisCoordination({ key, url, token }),
+      });
+    } catch {
+      throw configurationError();
+    }
+  }
+  if (key || url || token || reserve || (mode && mode !== "legacy")) throw configurationError();
+  return null;
+}
+
+export async function getLineArrivalsFeed(
+  lineId: string, id: string, signal?: AbortSignal, options: Omit<ArrivalReadOptions, "signal"> = {},
+): Promise<ArrivalsFeed> {
+  const coordinated = configuredClient();
+  return coordinated
+    ? coordinated.getLineArrivalsFeed(lineId, id, { ...options, signal })
+    : legacyLineArrivalsFeed(lineId, id, signal);
+}
+
+export async function getRouteArrivalsFeed(lineId: string, id: string, options: ArrivalReadOptions): Promise<ArrivalsFeed> {
+  const coordinated = configuredClient();
+  return coordinated
+    ? coordinated.getLineArrivalsFeed(lineId, id, options)
+    : legacyLineArrivalsFeed(lineId, id);
+}
+
+export function newestPredictionTime(arrivals: readonly Arrival[]): string | null {
+  let newest = -Infinity;
+  for (const arrival of arrivals) {
+    if (arrival.timestamp) newest = Math.max(newest, Date.parse(arrival.timestamp));
+  }
+  return Number.isFinite(newest) ? new Date(newest).toISOString() : null;
+}
+
+export async function getRoutes(signal?: AbortSignal, options: Omit<SharedReadOptions, "signal"> = {}): Promise<Topology[]> {
+  const coordinated = configuredClient();
+  return coordinated ? coordinated.getRoutes({ ...options, signal }) : fetchRoutes(signal);
+}
+
+export async function getTimetable(
+  from: string, to: string, signal?: AbortSignal, options: Omit<SharedReadOptions, "signal"> = {},
+): Promise<Timetable> {
+  const coordinated = configuredClient();
+  return coordinated ? coordinated.getTimetable(from, to, { ...options, signal }) : fetchTimetable(from, to, signal);
 }

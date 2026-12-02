@@ -1,5 +1,6 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { byId } from "@/lib/northern/stations";
+import { directDestinationIds } from "@/lib/northern/direct-destination-map";
 import {
   journeyQuery,
   topologySchema,
@@ -22,27 +23,31 @@ import { rankTrains } from "@/lib/northern/ranking";
 import { scheduledRuntime, timetableEta } from "@/lib/northern/eta";
 import { bundledTopology } from "@/lib/northern/bundledTopology";
 import {
-  getArrivals,
+  getRouteArrivalsFeed,
+  newestPredictionTime,
+  type ArrivalsFeed,
   getRoutes,
   getTimetable,
   TflError,
 } from "@/lib/tfl/client";
 import { checkRateLimit, type RateLimitAdapter } from "@/lib/rate-limit-server";
 import { RATE_LIMIT_RESPONSE, RATE_LIMIT_RETRY_AFTER_SECONDS } from "@/lib/rate-limit-contract";
-import { recordServerDiagnostic } from "@/lib/tfl/diagnostics";
+import { recordServerDiagnostic, recordTflDelivery } from "@/lib/tfl/diagnostics";
 export const dynamic = "force-dynamic";
 export type JourneyDependencies = {
-  arrivals: (station: string) => Promise<Arrival[]>;
-  routes: () => Promise<Topology[]>;
-  timetable: (from: string, to: string) => Promise<Timetable>;
+  arrivals?: (station: string) => Promise<Arrival[]>;
+  arrivalsFeed?: (station: string, signal: AbortSignal) => Promise<ArrivalsFeed>;
+  routes: (signal: AbortSignal) => Promise<Topology[]>;
+  timetable: (from: string, to: string, signal: AbortSignal) => Promise<Timetable>;
   now: () => Date;
   bundled?: { capturedAt: string; maxAgeDays: number; topology: Topology[] };
   rateLimit?: RateLimitAdapter;
 };
+const keepAlive = (work: Promise<void>) => after(() => work);
 const live: JourneyDependencies = {
-  arrivals: getArrivals,
-  routes: getRoutes,
-  timetable: getTimetable,
+  arrivalsFeed: (station, signal) => getRouteArrivalsFeed("northern", station, { signal, keepAlive }),
+  routes: signal => getRoutes(signal, { keepAlive }),
+  timetable: (from, to, signal) => getTimetable(from, to, signal, { keepAlive }),
   now: () => new Date(),
   bundled: bundledTopology,
 };
@@ -100,11 +105,18 @@ export function createJourneyHandler(deps: JourneyDependencies = live) {
     )
       return response({ error: "INVALID_JOURNEY" }, 400);
     const { from, to } = parsed.data;
-    const now = deps.now();
+    // Limit requests to the direct pairs already supported by the public UI.
+    if (!directDestinationIds[from]?.includes(to)) return response({ error: "INVALID_JOURNEY" }, 400);
+    const requestedAt = deps.now();
+    const arrivalsFeed = async (station: string): Promise<ArrivalsFeed> => {
+      if (deps.arrivalsFeed) return deps.arrivalsFeed(station, request.signal);
+      if (deps.arrivals) return { arrivals: await deps.arrivals(station), fetchedAt: requestedAt.toISOString() };
+      return getRouteArrivalsFeed("northern", station, { signal: request.signal });
+    };
     let liveTopology: Topology[] | null = null;
     let topologyError: unknown;
     try {
-      liveTopology = usableTopology(await deps.routes());
+      liveTopology = usableTopology(await deps.routes(request.signal));
       if (!liveTopology)
         topologyError = new TflError("topology", "TfL route topology was unusable");
     } catch (error) {
@@ -114,7 +126,7 @@ export function createJourneyHandler(deps: JourneyDependencies = live) {
     }
     const source =
       liveTopology ??
-      (deps.bundled && topologyFresh(deps.bundled, now)
+      (deps.bundled && topologyFresh(deps.bundled, requestedAt)
         ? usableTopology(deps.bundled.topology)
         : null);
     recordServerDiagnostic({
@@ -128,9 +140,9 @@ export function createJourneyHandler(deps: JourneyDependencies = live) {
     if (!isDirectPair(routes, from, to))
       return response({ error: "INVALID_JOURNEY" }, 400);
     const [origin, destination, timetable] = await Promise.allSettled([
-      deps.arrivals(from),
-      deps.arrivals(to),
-      deps.timetable(from, to),
+      arrivalsFeed(from),
+      arrivalsFeed(to),
+      deps.timetable(from, to, request.signal),
     ]);
     if (origin.status === "rejected") {
       const failure = origin.reason;
@@ -144,13 +156,17 @@ export function createJourneyHandler(deps: JourneyDependencies = live) {
         failure instanceof TflError && failure.code === "config" ? 500 : 503,
       );
     }
-    const originArrivals = origin.value.filter(
-      (arrival) => arrival.naptanId === from,
+    const now = deps.now();
+    const originArrivals = origin.value.arrivals.filter(
+      arrival => arrival.naptanId === from && arrival.lineId === "northern",
     );
+    const originStale = origin.value.freshness === "stale";
+    // Stale predictions must not drive live matching or appear as a quiet journey.
+    if (originStale) return response({ error: "TFL_UNAVAILABLE" }, 503);
     const downstream =
-      destination.status === "fulfilled"
+      destination.status === "fulfilled" && destination.value.freshness !== "stale"
         ? normalizePredictions(
-            destination.value.filter((arrival) => arrival.naptanId === to),
+            destination.value.arrivals.filter(arrival => arrival.naptanId === to && arrival.lineId === "northern"),
             now,
           )
         : [];
@@ -218,10 +234,12 @@ export function createJourneyHandler(deps: JourneyDependencies = live) {
           a.secondsToOrigin - b.secondsToOrigin || a.id.localeCompare(b.id),
       );
     }
+    const predictionGeneratedAt = newestPredictionTime(originArrivals);
+    recordTflDelivery("journey", deps.now().getTime(), Date.parse(origin.value.fetchedAt), predictionGeneratedAt);
     return response({
       journey: { from, to },
-      observedAt: now.toISOString(),
-      predictionGeneratedAt: originArrivals[0]?.timestamp ?? null,
+      observedAt: origin.value.fetchedAt,
+      predictionGeneratedAt,
       refreshAfterSeconds: 30,
       trains: displayed,
       additionalSuitableCount: Math.max(0, suitable.length - displayed.length),

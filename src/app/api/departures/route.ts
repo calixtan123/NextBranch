@@ -1,12 +1,13 @@
 /** Serves line-specific verified rail departures and offline passenger-platform metadata. */
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { groupDepartures, type Departure } from "@/lib/departure-view";
 import { catalogue } from "@/lib/catalogue";
 import { byId } from "@/lib/northern/stations";
 import { catalogueMetadata, departureFeeds, physicalPlatformForTrain } from "@/lib/catalogue/capability";
 import { normalizeRailPredictions, type RailDeparture } from "@/lib/rail/departures";
 import type { Arrival } from "@/lib/northern/schemas";
-import { getLineArrivalsFeed, TflError, type ArrivalsFeed } from "@/lib/tfl/client";
+import { getRouteArrivalsFeed, newestPredictionTime, TflError, type ArrivalReadOptions, type ArrivalsFeed } from "@/lib/tfl/client";
+import { recordTflDelivery } from "@/lib/tfl/diagnostics";
 import { checkRateLimit, type RateLimitAdapter } from "@/lib/rate-limit-server";
 import { RATE_LIMIT_RESPONSE, RATE_LIMIT_RETRY_AFTER_SECONDS } from "@/lib/rate-limit-contract";
 
@@ -14,11 +15,15 @@ export const dynamic = "force-dynamic";
 export type DeparturesDependencies = {
   arrivals?: (station: string) => Promise<Arrival[]>;
   lineArrivals?: (lineId: string, stopAreaId: string) => Promise<Arrival[]>;
-  lineArrivalsFeed?: (lineId: string, stopAreaId: string) => Promise<ArrivalsFeed>;
+  lineArrivalsFeed?: (lineId: string, stopAreaId: string, signal?: AbortSignal, options?: Omit<ArrivalReadOptions, "signal">) => Promise<ArrivalsFeed>;
   now: () => Date;
   rateLimit?: RateLimitAdapter;
 };
-const live: DeparturesDependencies = { lineArrivalsFeed: getLineArrivalsFeed, now: () => new Date() };
+const live: DeparturesDependencies = {
+  lineArrivalsFeed: (line, stop, signal, options) =>
+    getRouteArrivalsFeed(line, stop, { ...options, signal, keepAlive: work => after(() => work) }),
+  now: () => new Date(),
+};
 const headers = { "Cache-Control": "no-store" };
 const response = (body: object, status = 200, additionalHeaders: Record<string, string> = {}) => NextResponse.json(body, { status, headers: { ...headers, ...additionalHeaders } });
 
@@ -68,9 +73,10 @@ export function createDeparturesHandler(deps: DeparturesDependencies = live) {
     const station = catalogue.stationsByAnyId.get(stationId);
     if (!station) return response({ error: "INVALID_STATION" }, 400);
     const feeds = departureFeeds(station);
+    const priority = request.headers.get("X-NextBranch-Refresh") === "background" ? "background" : "foreground";
     const results = await Promise.allSettled(feeds.map(async feed => {
-      if (deps.lineArrivalsFeed) return deps.lineArrivalsFeed(feed.lineId, feed.stopAreaId);
-      if (!deps.lineArrivals && !deps.arrivals) return getLineArrivalsFeed(feed.lineId, feed.stopAreaId);
+      if (deps.lineArrivalsFeed) return deps.lineArrivalsFeed(feed.lineId, feed.stopAreaId, request.signal, { priority });
+      if (!deps.lineArrivals && !deps.arrivals) return getRouteArrivalsFeed(feed.lineId, feed.stopAreaId, { signal: request.signal, priority });
       const arrivals = await (deps.lineArrivals
         ? deps.lineArrivals(feed.lineId, feed.stopAreaId)
         : deps.arrivals!(feed.stopAreaId));
@@ -81,35 +87,45 @@ export function createDeparturesHandler(deps: DeparturesDependencies = live) {
     const exactRecords = results.map((result, index) => result.status === "fulfilled"
       ? result.value.arrivals.filter(arrival => arrival.lineId === feeds[index]!.lineId && arrival.naptanId === feeds[index]!.stopAreaId)
       : []);
-    const currentByFeed = exactRecords.map(records => normalizeRailPredictions(records, now));
+    const currentByFeed = exactRecords.map((records, index) => {
+      const result = results[index];
+      const stale = result?.status === "fulfilled" && result.value.freshness === "stale";
+      // Older snapshots can display a future predicted arrival, never a quiet board.
+      const upcoming = stale ? records.filter(record => Date.parse(record.expectedArrival) > now.getTime()) : records;
+      return normalizeRailPredictions(upcoming, now);
+    });
     const current = currentByFeed.flat();
-    const states = results.map((result, index) => ({
-      ...feeds[index]!,
-      ...(result.status === "fulfilled" ? { fetchedAt: result.value.fetchedAt } : {}),
-      liveState: result.status === "rejected" ? "unavailable" as const
-        : currentByFeed[index]!.length ? "available" as const : "empty" as const,
-      ...(!currentByFeed[index]!.length && exactRecords[index]!.length ? { freshness: "stale" as const } : {}),
-    }));
-    const failures = results.filter(result => result.status === "rejected");
-    if (feeds.length && failures.length === feeds.length) {
-      const configuration = failures.some(result => result.reason instanceof TflError && result.reason.code === "config");
+    const states = results.map((result, index) => {
+      const stale = result.status === "fulfilled" && result.value.freshness === "stale";
+      const available = currentByFeed[index]!.length > 0;
+      return {
+        ...feeds[index]!,
+        ...(result.status === "fulfilled" ? { fetchedAt: result.value.fetchedAt } : {}),
+        liveState: available ? "available" as const
+          : result.status === "rejected" || stale ? "unavailable" as const : "empty" as const,
+        ...(stale || (!available && exactRecords[index]!.length) ? { freshness: "stale" as const } : {}),
+      };
+    });
+    const unavailable = states.filter(state => state.liveState === "unavailable").length;
+    if (feeds.length && unavailable === feeds.length) {
+      const configuration = results.some(result => result.status === "rejected" && result.reason instanceof TflError && result.reason.code === "config");
       return response(
         { error: configuration ? "CONFIGURATION_ERROR" : "TFL_UNAVAILABLE", catalogue: { ...catalogueMetadata(station, "unavailable"), feeds: states } },
         configuration ? 500 : 503,
       );
     }
-    const timestamps = current
-      .map((train) => train.timestamp)
-      .filter((timestamp): timestamp is string => timestamp !== null)
-      .toSorted((a, b) => new Date(b).getTime() - new Date(a).getTime());
+    const newestPredictionGeneratedAt = newestPredictionTime(exactRecords.flat());
     const fetchedTimes = results.flatMap(result => result.status === "fulfilled" ? [Date.parse(result.value.fetchedAt)] : []);
+    const observedAt = fetchedTimes.length ? Math.min(...fetchedTimes) : now.getTime();
+    const generatedAt = deps.now();
+    if (fetchedTimes.length) recordTflDelivery("departures", generatedAt.getTime(), observedAt, newestPredictionGeneratedAt);
     return response({
       station: { id: stationId, name: byId.get(stationId)?.name ?? station.station_name },
-      catalogue: { ...catalogueMetadata(station, !feeds.length ? "unverified" : failures.length ? "partial"
+      catalogue: { ...catalogueMetadata(station, !feeds.length ? "unverified" : unavailable ? "partial"
         : current.length ? "available" : "empty"), feeds: states },
-      observedAt: new Date(fetchedTimes.length ? Math.min(...fetchedTimes) : now.getTime()).toISOString(),
-      generatedAt: deps.now().toISOString(),
-      newestPredictionGeneratedAt: timestamps[0] ?? null,
+      observedAt: new Date(observedAt).toISOString(),
+      generatedAt: generatedAt.toISOString(),
+      newestPredictionGeneratedAt,
       refreshAfterSeconds: 30,
       platforms: groupDepartures(current.map(train => {
         const physicalPlatformId = physicalPlatformForTrain(station, train);

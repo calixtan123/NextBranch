@@ -38,6 +38,10 @@ npm run dev
 Open <http://localhost:3000>. Never put the key in a `NEXT_PUBLIC_*` variable,
 browser code, fixtures, or a committed file. `.env.local` is ignored by git.
 
+Production deployments with only the existing `TFL_API_KEY` continue in legacy
+mode. Enabling shared quota and caching requires explicit Redis mode, a distinct
+server-only TfL key, and one shared Redis store. [TfL coordination rollout and verification](docs/NB-60_TFL_COORDINATION.md)
+
 ## Phone and simulator workflows
 
 The normal `localhost` address is reachable only from the Mac running Next.js.

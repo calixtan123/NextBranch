@@ -4,8 +4,11 @@ import { z } from "zod";
 vi.mock("server-only", () => ({}));
 import { createDeparturesHandler } from "../../src/app/api/departures/route";
 import { arrivalSchema, parseArrivals } from "../../src/lib/northern/schemas";
+import { anchorResponse, responseAge } from "../../src/lib/northern/response-time";
 import { decodeSnapshot } from "../src/api";
 import { boardRows, boardStatus, unassignedCount } from "../src/board-model";
+import { createCanonicalCatalogue } from "../src/catalogue";
+import { projectWidgetTimeline } from "../src/widget-refresh";
 import { catalogue } from "../../src/lib/catalogue";
 
 // Frozen Zod response shapes from 59e60fe's catalogue capability and native API modules.
@@ -92,6 +95,61 @@ it.each(["mixed freshness", "all stale"] as const)("keeps the baseline native co
   expect(boardStatus(state, now.getTime(), true, [district]).label)
     .toBe(allStale ? "No recent departures available" : "Live departures up to date");
 });
+
+it.each([[29, true], [30, true], [31, false]] as const)(
+  "carries a %i-second exact-feed snapshot through the launch age metric, native board and widget wake", async (age, withinTarget) => {
+    const stationId = "HUBKWG";
+    const clock = now.getTime();
+    const district = { lineId: "district", stopAreaId: "940GZZLUKWG" };
+    const mildmay = { lineId: "mildmay", stopAreaId: "910GKEWGRDN" };
+    const iso = (seconds: number) => new Date(clock + seconds * 1_000).toISOString();
+    const expectedArrival = iso(150);
+    const districtFetchedAt = iso(-age);
+    const mildmayFetchedAt = iso(-2);
+    const handler = createDeparturesHandler({ now: () => now, lineArrivalsFeed: async (lineId, naptanId) => ({
+      fetchedAt: lineId === "district" ? districtFetchedAt : mildmayFetchedAt,
+      arrivals: [arrival({ lineId, naptanId, expectedArrival,
+        timestamp: lineId === "district" ? iso(-45) : iso(-8),
+        platformName: lineId === "district" ? "Eastbound - Platform 1" : "Platform 2" })],
+    }) });
+    const diagnostics = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const response = await handler(request("?station=" + stationId));
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      const snapshot = anchorResponse(decodeSnapshot(body, stationId), clock, 0);
+      expect(snapshot.catalogue?.feeds).toMatchObject([
+        { ...district, fetchedAt: districtFetchedAt }, { ...mildmay, fetchedAt: mildmayFetchedAt },
+      ]);
+      expect(snapshot.newestPredictionGeneratedAt).toBe(iso(-8));
+      expect(diagnostics).toHaveBeenCalledWith("tfl_snapshot_delivery", {
+        route: "departures", snapshotAgeMs: age * 1_000, predictionAgeMs: 8_000,
+      });
+      expect(responseAge(snapshot, clock) <= 30_000).toBe(withinTarget);
+
+      const station = catalogue.stationsById.get(stationId)!;
+      const platform = station.platforms.find(value => value.platform_number === "1")!;
+      const selection = createCanonicalCatalogue(catalogue).selection(station, platform)!;
+      const state = { snapshot, pending: false, error: null };
+      expect(boardStatus(state, clock, true, [district]).tone).toBe("success");
+      expect(boardRows(snapshot, selection, clock, 3)).toMatchObject([{ lineId: "district", expectedArrival, countdown: "3 min" }]);
+      expect(boardRows(snapshot, selection, clock + 10_000, 5)).toMatchObject([{ lineId: "district", expectedArrival, countdown: "2 min" }]);
+
+      const page = { key: selection.physicalPlatformId!, selection, relevantFeeds: [district],
+        board: { station: station.station_name, rows: [], style: "modern" as const } };
+      const receipt = { body, receivedAt: clock, duration: 0 };
+      const expiry = clock + (60 - age) * 1_000;
+      const [atReceipt] = projectWidgetTimeline(page, receipt, clock);
+      expect(atReceipt.props).toMatchObject({ staleAt: expiry, rows: [{ countdown: "3 min" }] });
+      const [ahead] = projectWidgetTimeline(page, receipt, clock + 10_000);
+      expect(ahead.props).toMatchObject({ staleAt: expiry, rows: [{ countdown: "2 min" }] });
+      const [delayed] = projectWidgetTimeline(page, receipt, clock + 120_000);
+      expect(delayed).toEqual({ timestamp: clock + 120_000, props: ahead.props });
+      expect(boardStatus(state, expiry, true, [district]).tone).toBe("success");
+      expect(boardStatus(state, expiry + 1, true, [district]).tone).toBe("warning");
+    } finally { diagnostics.mockRestore(); }
+  },
+);
 
 it('projects raw Acton Town labels through normalization and exact physical assignment with dedupe and freshness filtering', async () => {
   const stationId = '940GZZLUACT';

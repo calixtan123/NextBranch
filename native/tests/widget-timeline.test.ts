@@ -179,16 +179,20 @@ describe('widget refresh response', () => {
     });
   });
 
-  it('rejects an invalid or wrong-station response and excludes stale selected feeds', () => {
+  it('rejects an invalid or wrong-station response and excludes stale or unavailable selected feeds', () => {
     expect(projectWidgetResponse(page, {}, now, 0)).toBeNull();
     expect(projectWidgetResponse(page, { ...snapshot, station: { ...station, id: 'other' } }, now, 0)).toBeNull();
     const selectedFeed = { lineId: 'northern', stopAreaId: station.id };
-    const response = { ...snapshot, generatedAt: new Date(now).toISOString(), catalogue: {
-      stationId: station.id, liveState: 'partial', platforms: [], feeds: [
-        { ...selectedFeed, liveState: 'unavailable' },
-      ],
-    } };
-    expect(projectWidgetResponse({ ...page, relevantFeeds: [selectedFeed] }, response, now, 0)).toBeNull();
+    const selected = { ...page, relevantFeeds: [selectedFeed] };
+    for (const feed of [
+      { ...selectedFeed, liveState: 'unavailable' },
+      { ...selectedFeed, liveState: 'available', freshness: 'stale', fetchedAt: snapshot.observedAt },
+    ]) {
+      const response = { ...snapshot, generatedAt: new Date(now).toISOString(), catalogue: {
+        stationId: station.id, liveState: 'partial', platforms: [], feeds: [feed],
+      } };
+      expect(projectWidgetResponse(selected, response, now, 0)).toBeNull();
+    }
   });
 
   it('refreshes an expired board from the API and preserves its saved appearance', () => {
