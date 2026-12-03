@@ -264,7 +264,8 @@ export default function Home() {
     : now ?? Date.parse(departures?.observedAt ?? "");
   const departureNow = departures ? responseTime(departures, departureElapsed) : departureElapsed;
   const departureAge = departures ? responseAge(departures, departureElapsed) : 0;
-  const departureStale = Boolean(departures && (departuresIssue || departureAge > REFRESH_SECONDS * 1_000));
+  const departureStale = Boolean(departures && (departuresIssue || departureAge > REFRESH_SECONDS * 1_000 ||
+    departures.catalogue?.feeds?.some(feed => feed.freshness === "stale")));
   const ranks = (id: string) => {
     if (stale || !data) return undefined;
     const next = id === data.nextTrainId, fastest = id === data.fastestTrainId;

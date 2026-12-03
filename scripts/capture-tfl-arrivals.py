@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 BASE_URL = "https://api.tfl.gov.uk"
 MINIMUM_SPACING_SECONDS = 2.0
@@ -197,22 +197,51 @@ def live_request(key: str) -> Callable[[str], Response]:
     return request
 
 
-def capture_triads(capture: PacedCapture, line: str, stops: list[str]) -> dict[str, Any]:
-    """Capture stop, line, stop snapshots for every supplied stop in order."""
+def capture_triads(
+    capture: PacedCapture,
+    line: str,
+    stops: list[str],
+    *,
+    candidate: Literal["whole-line", "all-lines-at-stop"] = "whole-line",
+) -> dict[str, Any]:
+    """Capture a candidate between two line-and-stop snapshots for each stop.
+
+    Parameters
+    ----------
+    capture : PacedCapture
+        Scheduler and transport for the requests.
+    line : str
+        Line identifier used for the reference snapshots.
+    stops : list of str
+        Stop identifiers in capture order.
+    candidate : {"whole-line", "all-lines-at-stop"}
+        Endpoint to sample between the reference snapshots.
+
+    Returns
+    -------
+    dict
+        Redacted capture manifest.
+
+    Raises
+    ------
+    CaptureStopped
+        The rolling budget or a rate-limit response stopped the run.
+        The exception carries the partial manifest.
+    """
     triads: list[dict[str, Any]] = []
     for stop in stops:
         triad_started = capture.monotonic()
         samples = []
         encoded_line = urllib.parse.quote(line, safe="")
         encoded_stop = urllib.parse.quote(stop, safe="")
-        paths = {
-            "before": f"/Line/{encoded_line}/Arrivals/{encoded_stop}",
-            "line": f"/Line/{encoded_line}/Arrivals",
-            "after": f"/Line/{encoded_line}/Arrivals/{encoded_stop}",
-        }
-        for label in ("before", "line", "after"):
+        reference_path = f"/Line/{encoded_line}/Arrivals/{encoded_stop}"
+        if candidate == "all-lines-at-stop":
+            candidate_sample = ("all_lines_at_stop", f"/StopPoint/{encoded_stop}/Arrivals")
+        else:
+            candidate_sample = ("line", f"/Line/{encoded_line}/Arrivals")
+        for label, path in (("before", reference_path), candidate_sample, ("after", reference_path)):
             try:
-                response = capture.fetch(paths[label])
+                response = capture.fetch(path)
             except CaptureStopped as error:
                 response = getattr(error, "response", None)
                 if response is not None:
@@ -245,6 +274,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--line", required=True)
     parser.add_argument("--stop", action="append", required=True, dest="stops")
     parser.add_argument("--available-headroom", type=int, required=True, help="Reserved free attempts in the shared key's rolling minute, 1..30.")
+    parser.add_argument(
+        "--candidate",
+        choices=("whole-line", "all-lines-at-stop"),
+        default="whole-line",
+        help="Endpoint to sample between the reference requests (default: whole-line).",
+    )
     parser.add_argument("--output", type=Path, required=True)
     return parser.parse_args(argv)
 
@@ -265,7 +300,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.output.exists():
         raise SystemExit("Refusing to overwrite existing capture evidence. Choose a new --output path.")
     try:
-        manifest = capture_triads(PacedCapture(key, args.available_headroom, live_request(key)), args.line, args.stops)
+        manifest = capture_triads(
+            PacedCapture(key, args.available_headroom, live_request(key)),
+            args.line,
+            args.stops,
+            candidate=args.candidate,
+        )
     except CaptureStopped as error:
         if error.manifest is not None:
             write_manifest(args.output, error.manifest)
