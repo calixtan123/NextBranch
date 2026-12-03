@@ -59,6 +59,24 @@ describe("DepartureBoard", () => {
     expect(screen.getByText("No current TfL departures are predicted.")).toBeInTheDocument();
   });
 
+  it("qualifies the warning when another exact feed still provides departures for the same line", () => {
+    const observedAt = "2026-09-16T12:00:00.000Z";
+    const station = { id: "HUBPAD", name: "Paddington" };
+    render(<DepartureBoard data={{
+      station, observedAt, newestPredictionGeneratedAt: null, refreshAfterSeconds: 30,
+      catalogue: { stationId: station.id, liveState: "partial", platforms: [], feeds: [
+        { lineId: "circle", stopAreaId: "940GZZLUPAC", liveState: "unavailable" },
+        { lineId: "circle", stopAreaId: "940GZZLUPAH", liveState: "available", fetchedAt: observedAt },
+      ] },
+      platforms: [{ platform: "1", direction: "Eastbound", departures: [{
+        id: "circle:one", lineId: "circle", destinationName: "Baker Street", expectedArrival: "2026-09-16T12:01:00.000Z", secondsToStation: 60, towards: null,
+      }] }],
+    }} now={Date.parse(observedAt)} stale={false} />);
+
+    expect(screen.getByRole("status")).toHaveTextContent("Some live departures are temporarily unavailable for Circle.");
+    expect(screen.getByText("Baker Street")).toBeInTheDocument();
+  });
+
   it("renders compact platform sections, cleaned destinations, local time, and an unknown platform", () => {
     render(<DepartureBoard
       data={{

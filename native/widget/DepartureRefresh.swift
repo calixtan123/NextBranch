@@ -26,7 +26,7 @@ private actor DepartureRefresh {
     WidgetPreferences.defaults?.removeObject(forKey: WidgetPreferences.refreshKey)
 
     let task = Task {
-      let results = await Self.fetch(stations.sorted(), origin: origin)
+      let results = await Self.fetch(stations.sorted(), origin: origin, background: !requested)
       let responses = Self.merge(results.compactMap(\.response), into: cache, for: pages, rawPages: rawPages)
       let retry = results.compactMap(\.retryAt).max() ?? now
       RefreshCache(
@@ -65,7 +65,7 @@ private actor DepartureRefresh {
     }
   }
 
-  private static func fetch(_ stations: [String], origin: URL) async -> [StationFetch] {
+  private static func fetch(_ stations: [String], origin: URL, background: Bool) async -> [StationFetch] {
     let config = URLSessionConfiguration.ephemeral
     config.requestCachePolicy = .reloadIgnoringLocalCacheData
     config.timeoutIntervalForRequest = 8
@@ -74,7 +74,7 @@ private actor DepartureRefresh {
     defer { session.finishTasksAndInvalidate() }
     return await withTaskGroup(of: StationFetch.self, returning: [StationFetch].self) { group in
       for station in stations {
-        group.addTask { await read(station, origin: origin, session: session) }
+        group.addTask { await read(station, origin: origin, session: session, background: background) }
       }
       var results: [StationFetch] = []
       for await result in group { results.append(result) }
@@ -82,7 +82,7 @@ private actor DepartureRefresh {
     }
   }
 
-  private static func read(_ station: String, origin: URL, session: URLSession) async -> StationFetch {
+  private static func read(_ station: String, origin: URL, session: URLSession, background: Bool) async -> StationFetch {
     var endpoint = URLComponents(url: origin, resolvingAgainstBaseURL: false)
     endpoint?.path = "/api/departures"
     endpoint?.queryItems = [URLQueryItem(name: "station", value: station)]
@@ -90,6 +90,7 @@ private actor DepartureRefresh {
     var request = URLRequest(url: url)
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+    if background { request.setValue("background", forHTTPHeaderField: "X-NextBranch-Refresh") }
     let clock = ContinuousClock()
     let start = clock.now
     do {

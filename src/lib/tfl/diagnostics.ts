@@ -81,7 +81,7 @@ export function recordServerDiagnostic(input: DiagnosticInput): void {
 }
 
 /**
- * Records that the server is about to call TfL.
+ * Records a TfL dispatch at the transport boundary.
  *
  * Parameters
  * ----------
@@ -90,4 +90,37 @@ export function recordServerDiagnostic(input: DiagnosticInput): void {
  */
 export function recordTflFetchAttempt(operation: DiagnosticOperation): void {
   console.info("tfl_fetch_attempt", { operation: normalizeOperation(operation) });
+}
+
+type CoordinationOutcome = "cache_hit" | "refreshed" | "waiting" | "deferred" | "stale"
+  | "unavailable" | "store_unavailable" | "quota" | "cooldown" | "policy" | "quarantine" | "claim"
+  | "reservation_expired";
+
+export function recordTflCoordination(
+  operation: DiagnosticOperation,
+  traffic: "arrivals" | "background" | "other",
+  outcome: CoordinationOutcome,
+  ageMs?: number,
+): void {
+  console.info("tfl_coordination", {
+    operation: normalizeOperation(operation),
+    traffic,
+    outcome,
+    ...(ageMs !== undefined ? { ageMs: Math.max(0, Math.floor(ageMs)) } : {}),
+  });
+}
+
+/** Measures API delivery age without including timestamps or request identity. */
+export function recordTflDelivery(
+  route: "departures" | "journey",
+  deliveredAt: number,
+  observedAt: number,
+  newestPrediction: string | null,
+): void {
+  const age = (sample: number) => Math.max(0, Math.floor(deliveredAt - sample));
+  console.info("tfl_snapshot_delivery", {
+    route,
+    snapshotAgeMs: age(observedAt),
+    predictionAgeMs: newestPrediction === null ? null : age(Date.parse(newestPrediction)),
+  });
 }

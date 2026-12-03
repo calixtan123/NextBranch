@@ -133,6 +133,59 @@ describe("Home", () => {
     } finally { unmount(); clock.mockRestore(); }
   });
 
+  it("warns about an explicitly stale feed under 30 seconds while keeping a healthy sibling's departures", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-09-16T12:00:00.000Z"));
+    searchParams.set("station", saved.from);
+    const observedAt = "2026-09-16T11:59:40.000Z";
+    const generatedAt = "2026-09-16T12:00:00.000Z";
+    const expectedArrival = "2026-09-16T12:02:00.000Z";
+    departureState.data = {
+      station: { id: saved.from, name: saved.fromName }, observedAt, generatedAt,
+      newestPredictionGeneratedAt: null, refreshAfterSeconds: 30,
+      catalogue: { stationId: saved.from, liveState: "available", platforms: [], feeds: [
+        { lineId: "northern", stopAreaId: saved.from, liveState: "available", freshness: "stale", fetchedAt: observedAt },
+        { lineId: "district", stopAreaId: "other", liveState: "available", fetchedAt: generatedAt },
+      ] },
+      platforms: [
+        { platform: "1", direction: "Northbound", departures: [{ id: "one", lineId: "northern", destinationName: "Edgware", expectedArrival, secondsToStation: 120, towards: null }] },
+        { platform: "2", direction: "Westbound", departures: [{ id: "two", lineId: "district", destinationName: "Richmond", expectedArrival, secondsToStation: 120, towards: null }] },
+      ],
+    };
+    render(<Home />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText("Last prediction — information may be stale.")).toBeInTheDocument();
+    expect(screen.queryByText("Updated 20 sec ago")).toBeNull();
+    expect(screen.getByText("Edgware")).toBeInTheDocument();
+    expect(screen.getByText("Richmond")).toBeInTheDocument();
+  });
+
+  it.each(["available", "empty"] as const)("names unavailable services when the fresh sibling feed is %s", async liveState => {
+    vi.useFakeTimers();
+    const observedAt = "2026-09-16T12:00:00.000Z";
+    vi.setSystemTime(new Date(observedAt));
+    searchParams.set("station", saved.from);
+    departureState.data = {
+      station: { id: saved.from, name: saved.fromName }, observedAt, generatedAt: observedAt,
+      newestPredictionGeneratedAt: null, refreshAfterSeconds: 30,
+      catalogue: { stationId: saved.from, liveState: "partial", platforms: [], feeds: [
+        { lineId: "northern", stopAreaId: saved.from, liveState, fetchedAt: observedAt },
+        { lineId: "victoria", stopAreaId: "other", liveState: "unavailable" },
+        { lineId: "piccadilly", stopAreaId: "third", liveState: "unavailable" },
+      ] },
+      platforms: liveState === "empty" ? [] : [{ platform: "1", direction: "Northbound", departures: [{
+        id: "one", lineId: "northern", destinationName: "Edgware", expectedArrival: "2026-09-16T12:02:00.000Z", secondsToStation: 120, towards: null,
+      }] }],
+    };
+    render(<Home />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText("Live departures temporarily unavailable for Victoria and Piccadilly.")).toHaveAttribute("role", "status");
+    expect(screen.getByText("Updated 0 sec ago")).toBeInTheDocument();
+    expect(screen.queryByText("Last prediction — information may be stale.")).not.toBeInTheDocument();
+    expect(screen.queryByText("No current TfL departures are predicted.")).not.toBeInTheDocument();
+    expect(screen.getByText(liveState === "empty" ? "No current TfL departures are predicted for the available services." : "Edgware")).toBeInTheDocument();
+  });
+
   // Break: hidden tabs keep ticking, resume shows old time, or navigation leaks a clock.
   it.each(["departures", "results"])("pauses the %s clock while hidden and catches up immediately on return", async (view) => {
     vi.useFakeTimers();

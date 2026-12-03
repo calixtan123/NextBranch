@@ -80,10 +80,11 @@ describe("journey API", () => {
     expect(routes).not.toHaveBeenCalled();
     expect(timetable).not.toHaveBeenCalled();
   });
-  it("rejects equal, unknown, and indirect pairs before arrivals or timetable", async () => {
+  it("rejects equal, unknown, and indirect pairs before TfL", async () => {
     const arrivals = vi.fn();
     const timetable = vi.fn();
-    const get = createJourneyHandler({ ...base, arrivals, timetable });
+    const routes = vi.fn(base.routes);
+    const get = createJourneyHandler({ ...base, arrivals, routes, timetable });
     for (const pair of [
       ["940GZZLUCTN", "940GZZLUCTN"],
       ["unknown", "940GZZLUEGW"],
@@ -91,6 +92,7 @@ describe("journey API", () => {
     ] as const) {
       expect((await get(request(pair[0], pair[1]))).status).toBe(400);
     }
+    expect(routes).not.toHaveBeenCalled();
     expect(arrivals).not.toHaveBeenCalled();
     expect(timetable).not.toHaveBeenCalled();
   });
@@ -108,7 +110,7 @@ describe("journey API", () => {
     expect(body.journey).toEqual({ from: "940GZZLUCTN", to: "940GZZLUEGW" });
     expect(routes).toHaveBeenCalledTimes(1);
     expect(arrivals.mock.calls).toEqual([["940GZZLUCTN"], ["940GZZLUEGW"]]);
-    expect(timetable).toHaveBeenCalledExactlyOnceWith("940GZZLUCTN", "940GZZLUEGW");
+    expect(timetable).toHaveBeenCalledExactlyOnceWith("940GZZLUCTN", "940GZZLUEGW", expect.any(AbortSignal));
   });
   it("maps a malformed origin arrivals payload to the public 503 response", async () => {
     const get = createJourneyHandler({
