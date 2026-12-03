@@ -145,3 +145,69 @@ def test_live_requires_explicit_opt_in_without_network(monkeypatch, tmp_path):
     monkeypatch.setenv("TFL_API_KEY", "secret")
     with pytest.raises(SystemExit, match="Refusing network"):
         runner.main(["--line", "northern", "--stop", "a", "--available-headroom", "30", "--output", str(tmp_path / "x.json")])
+
+
+@pytest.mark.parametrize(
+    ("headroom", "candidate_status", "expected_count", "stop_reason"),
+    [
+        pytest.param(3, 200, 3, None, id="complete"),
+        pytest.param(2, 200, 2, "Rolling available-headroom", id="headroom"),
+        pytest.param(3, 429, 2, "Retry-After: 61", id="rate-limited"),
+    ],
+)
+def test_cli_captures_all_lines_at_reference_stop(
+    monkeypatch, tmp_path, headroom, candidate_status, expected_count, stop_reason
+):
+    """Persist the candidate and stop before an after request when required."""
+    stop = "940GZZLUCTN"
+    stop_path = f"/Line/northern/Arrivals/{stop}"
+    candidate_path = f"/StopPoint/{stop}/Arrivals"
+    candidate_records = [
+        {"id": "north-1", "lineId": "northern"},
+        {"id": "other-1", "lineId": "another-line"},
+    ]
+    candidate_response = response(
+        candidate_status,
+        [dict(record, secret="drop", towards="fixture-secret") for record in candidate_records],
+        "61" if candidate_status == 429 else None,
+    )
+    observed = []
+    clock = Clock()
+
+    def request(path):
+        observed.append((path, clock.now()))
+        return candidate_response if path == candidate_path else response()
+
+    monkeypatch.setenv("TFL_API_KEY", "fixture-secret")
+    monkeypatch.setattr(runner, "live_request", lambda _: request)
+    paced_capture = runner.PacedCapture
+    monkeypatch.setattr(runner, "PacedCapture", lambda *args: paced_capture(*args, clock.now, clock.sleep))
+    output = tmp_path / "capture.json"
+    args = [
+        "--live", "--line", "northern", "--stop", stop, "--candidate", "all-lines-at-stop",
+        "--available-headroom", str(headroom), "--output", str(output),
+    ]
+
+    if stop_reason is None:
+        assert runner.main(args) == 0
+    else:
+        with pytest.raises(SystemExit) as stopped:
+            runner.main(args)
+        assert stop_reason in str(stopped.value)
+
+    assert observed == [(stop_path, 0.0), (candidate_path, 2.0), (stop_path, 4.0)][:expected_count]
+    evidence = output.read_text()
+    assert "fixture-secret" not in evidence
+    manifest = json.loads(evidence)
+    assert manifest["format"] == "tfl-arrival-capture/v1"
+    triad, = manifest["triads"]
+    assert (triad["lineId"], triad["stopAreaId"]) == ("northern", stop)
+    samples = triad["samples"]
+    assert [item["kind"] for item in samples] == ["before", "all_lines_at_stop", "after"][:expected_count]
+    assert samples[1]["records"] == candidate_records
+    assert samples[1]["status"] == candidate_status
+    assert samples[1]["retryAfter"] == candidate_response.retry_after
+    if stop_reason is None:
+        assert "stopped" not in manifest
+    else:
+        assert stop_reason in manifest["stopped"]["reason"]
