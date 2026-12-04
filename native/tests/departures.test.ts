@@ -47,7 +47,7 @@ it.each([
   else expect(rows[0].countdown).toBe(countdown);
 });
 
-it('uses server-relative arrival for a delayed response and invalidates uncertain rows on foreground resume', async () => {
+it('ages cached rows across a long background interval and refreshes them on return', async () => {
   vi.useFakeTimers({ now });
   const expectedArrival = new Date(now + 160_000).toISOString();
   const delayedSnapshot = {
@@ -72,6 +72,8 @@ it('uses server-relative arrival for a delayed response and invalidates uncertai
     await settle();
     expect(owner.get(C).pending).toBe(true);
     expect(isStale(owner.get(C), Date.now(), true)).toBe(true);
+    expect(rows()[0]).toMatchObject({ countdown: 'Due', expectedArrival });
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(rows()).toEqual([]);
   } finally {
     owner.dispose();

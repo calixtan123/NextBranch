@@ -83,7 +83,7 @@ it('extends the widget timeline when a successful fixture refresh has the same o
   }
 });
 
-it('preserves a fresh Pro board while inactive and refreshes it after resuming', async () => {
+it('preserves a fresh Pro board through a quick resume and updates it on the next poll', async () => {
   vi.useFakeTimers();
   const fixture = fixtureRuntime('three-card-home', true);
   const storage = { getItem: async () => null, setItem: async () => {} };
@@ -109,7 +109,6 @@ it('preserves a fresh Pro board while inactive and refreshes it after resuming',
     const publications = panel.mock.calls.length;
 
     stations.setActive(false);
-    expect(stations.get(stationId).snapshot?.timing?.suspended).toBe(true);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(panel).toHaveBeenCalledTimes(publications);
     expect(currentBoard()).toBe(fresh);
@@ -117,7 +116,10 @@ it('preserves a fresh Pro board while inactive and refreshes it after resuming',
     stations.setActive(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(stations.get(stationId).snapshot?.timing?.suspended).toBeUndefined();
-    expect(currentBoard()?.expiresAt).toBe((fresh?.expiresAt ?? 0) + 1_000);
+    expect(panel).toHaveBeenCalledTimes(publications);
+    const pollInterval = stations.get(stationId).snapshot!.refreshAfterSeconds * 1_000;
+    await vi.advanceTimersByTimeAsync(pollInterval - 1_000);
+    expect(currentBoard()?.expiresAt).toBe((fresh?.expiresAt ?? 0) + pollInterval);
     expect(currentBoard()?.staleAt).toBeUndefined();
   } finally {
     stop();

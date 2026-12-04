@@ -5,6 +5,7 @@ import type { FailureKind, Snapshot, StationTransport } from './api';
 
 const DEADLINE = 20_000;
 const MANUAL_COOLDOWN = 10_000;
+const SUSPENSION_CLOCK_TOLERANCE = 250;
 /**
  * Successful snapshots remain fresh through this age in milliseconds.
  * Covers 30s polling, 15s tolerated cache age and 10s combined request latency.
@@ -57,6 +58,7 @@ export function createStationOwner(transport: StationTransport, now = () => perf
   const listeners = new Set<() => void>();
   let owned = new Set<string>();
   let active = true;
+  let pausedAt: { elapsed: number; wall: number } | undefined;
   let online = true;
   let retryAt = 0;
   let version = 0;
@@ -150,9 +152,11 @@ export function createStationOwner(transport: StationTransport, now = () => perf
     publish();
     return flight;
   }
-  function restartOwned() {
+  function scheduleOwned(forceRefresh: boolean) {
+    const observedAt = observationNow();
     owned.forEach(id => {
-      entryFor(id).nextAt = 0;
+      const entry = entryFor(id);
+      if (forceRefresh || !entry.snapshot || isStale({ ...entry, pending: false }, observedAt, true)) entry.nextAt = 0;
       schedule(id);
     });
   }
@@ -191,19 +195,30 @@ export function createStationOwner(transport: StationTransport, now = () => perf
     setActive(value: boolean) {
       if (value === active) return;
       active = value;
-      if (active && online) restartOwned();
       if (!active) {
-        entries.forEach(entry => {
-          if (entry.snapshot) entry.snapshot = suspendResponse(entry.snapshot);
-        });
+        pausedAt = { elapsed: now(), wall: Date.now() };
         owned.forEach(id => cancel(entryFor(id)));
+      } else {
+        if (pausedAt) {
+          // Compare durations to detect elapsed clocks that paused or wall clocks that changed.
+          // Countdown values remain anchored to server time.
+          const elapsed = now() - pausedAt.elapsed;
+          const wall = Date.now() - pausedAt.wall;
+          if (!(elapsed >= 0 && wall >= 0 && Math.abs(elapsed - wall) <= SUSPENSION_CLOCK_TOLERANCE)) {
+            entries.forEach(entry => {
+              if (entry.snapshot) entry.snapshot = suspendResponse(entry.snapshot);
+            });
+          }
+          pausedAt = undefined;
+        }
+        if (online) scheduleOwned(false);
       }
       publish();
     },
     setOnline(value: boolean) {
       if (value === online) return;
       online = value;
-      if (online && active) restartOwned();
+      if (online && active) scheduleOwned(true);
       if (!online) owned.forEach(id => cancel(entryFor(id)));
       publish();
     },
