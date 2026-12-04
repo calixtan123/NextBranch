@@ -20,8 +20,9 @@ function services(platform: CataloguePlatform): string {
 }
 
 /** Searches bundled canonical names and aliases and displays recent stations. */
-export function SearchScreen({ navigation }: Screen<'Search'>) {
+export function SearchScreen({ navigation, route }: Screen<'Search'>) {
   const colors = usePalette();
+  const guided = route?.params?.guided === true;
   const { recent, mode, cards } = usePreferences();
   const accent = majorityStyle(mode, cards);
   const { preferences, discovery, synthetic } = useRuntime();
@@ -29,6 +30,9 @@ export function SearchScreen({ navigation }: Screen<'Search'>) {
   const result = discovery.search(query);
   const searching = synthetic ? query.trim().length > 0 : result.state !== 'empty-query';
   const missing = !synthetic && result.state === 'missing-catalogue';
+  const noMatches = guided
+    ? 'No stations found. Try a Tube station name such as Camden Town.'
+    : 'No stations found. Try another search.';
   const legacy = synthetic ? (searching ? searchStations(query) : recent.flatMap(id => byId.get(id) ?? [])) : [];
   const stations = searching ? result.stations : recent.flatMap(id => discovery.catalogue?.stationsByAnyId.get(id) ?? []);
   const rows = synthetic ? legacy.map(station => ({ id: station.id, name: station.name, lines: [{ id: 'northern', name: 'Northern line' }] }))
@@ -36,17 +40,22 @@ export function SearchScreen({ navigation }: Screen<'Search'>) {
       lines: lineLabels(station.platforms.flatMap(platform => platform.services)) }));
   return <Surface title="Search stations" onBack={navigation.goBack}
     headerAction={<TextAction label="Cancel" onPress={navigation.goBack} />}>
+    {guided && <Label bold style={{ marginHorizontal: 4, marginBottom: 6 }}>Tube station name</Label>}
     <GlassSurface accent={accent} style={[ui.row, {
       minHeight: 48,
-      paddingHorizontal: 12, gap: 8, marginBottom: 16,
+      paddingHorizontal: 12, gap: 8, marginBottom: guided ? 6 : 16,
     }]}>
       <Icon name="search" tone="dim" size={16} />
-      <TextInput accessibilityLabel="Station name" placeholder="Station name" placeholderTextColor={colors.dim}
+      <TextInput accessibilityLabel={guided ? 'Tube station name' : 'Station name'}
+        placeholder={guided ? 'e.g. Camden Town' : 'Station name'} placeholderTextColor={colors.dim}
         value={query} onChangeText={setQuery} returnKeyType="search" autoCorrect={false}
         selectionColor={colors.fg}
         style={[ui.flex, { minHeight: 48, color: colors.fg, fontSize: 17, fontFamily: 'System' }]} />
       {query !== '' && <IconButton icon="clear" label="Clear station search" tone="dim" onPress={() => setQuery('')} />}
     </GlassSurface>
+    {guided && <Label tone="dim" size={13} style={{ marginHorizontal: 4, marginBottom: 14 }}>
+      Choose a station. You’ll pick your platform next.
+    </Label>}
     <Label accessibilityRole="header" tone="dim" size={15} style={{ marginTop: 4, marginBottom: 8, marginHorizontal: 4 }}>
       {searching ? 'Search results' : 'Recent searches'}
     </Label>
@@ -58,7 +67,7 @@ export function SearchScreen({ navigation }: Screen<'Search'>) {
     {missing ? <Label tone="dim" accessibilityRole="alert">
       Station catalogue is unavailable. Close and reopen the app to retry. If this continues, update or reinstall the app.
     </Label> : !rows.length && <Label tone="dim">
-      {searching ? 'No stations found. Try another search.' : 'Your two most recent searches will appear here.'}
+      {searching ? noMatches : 'Your two most recent searches will appear here.'}
     </Label>}
   </Surface>;
 }

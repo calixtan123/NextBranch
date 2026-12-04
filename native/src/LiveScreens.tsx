@@ -4,7 +4,7 @@ import { byId } from '../../src/lib/northern/stations';
 import { boardRows } from './board-model';
 import { selectionKey } from './catalogue';
 import type { Screen } from './navigation';
-import { PlatformBoard, platformName } from './PlatformBoard';
+import { PlatformBoard, PlatformPreview, platformName } from './PlatformBoard';
 import { GlassAction } from './GlassControls';
 import { effectiveStyle, majorityStyle, savedCardLimit, type Card } from './preferences';
 import { Surface, useBoardTime, usePreferences, useRefresh, useRuntime } from './screen-context';
@@ -24,6 +24,10 @@ type Drag = { from: string; to: string; dy: number };
 type CardTouch = { key: string; identifier: number; timestamp: number; y: number; held: boolean; claimed: boolean };
 
 const orderOf = (cards: readonly Card[]) => JSON.stringify(cards.map(selectionKey));
+const exampleDepartures = [
+  { destination: 'Morden via Bank', countdown: '3 min' },
+  { destination: 'Kennington via Charing Cross', countdown: '7 min' },
+];
 
 function useHomeReorder(cards: readonly Card[], navigation: Screen<'Home'>['navigation'], preferences: ReturnType<typeof useRuntime>['preferences']) {
   const colors = usePalette();
@@ -205,7 +209,7 @@ function useHomeReorder(cards: readonly Card[], navigation: Screen<'Home'>['navi
 /** Shows the ordered saved platform boards and Home actions. */
 export function HomeScreen({ navigation }: Screen<'Home'>) {
   const { stations, catalogue, preferences, discovery } = useRuntime();
-  const { cards, mode, removal, mockPlan } = usePreferences();
+  const { cards, mode, removal, mockPlan, ready, welcomeDismissed } = usePreferences();
   const cardLimit = savedCardLimit(mockPlan);
   const colors = usePalette();
   const reorder = useHomeReorder(cards, navigation, preferences);
@@ -221,11 +225,28 @@ export function HomeScreen({ navigation }: Screen<'Home'>) {
     if (outcome === 'full') navigation.navigate('Manage', { undo: true });
     if (outcome === 'expired') AccessibilityInfo.announceForAccessibility('Undo has expired');
   };
+  if (ready && welcomeDismissed === false) {
+    return <Surface title="NextBranch">
+      <View style={{ gap: 14, paddingTop: 16 }}>
+        <Label size={32} bold accessibilityRole="header">Welcome aboard.</Label>
+        <Label size={19} tone="dim">See when your next Tube train is due before you leave.</Label>
+        <PlatformPreview label="Example departure board" station="Camden Town" platform="Southbound Platform 2"
+          style="amber" rows={exampleDepartures} />
+        <Label>Start with the Tube station you usually travel from.</Label>
+        <Action primary onPress={() => {
+          preferences.dismissWelcome();
+          navigation.navigate('Search', { guided: true });
+        }}>Find my Tube station</Action>
+        <Action onPress={preferences.dismissWelcome}>Set up later</Action>
+      </View>
+    </Surface>;
+  }
   return <Surface title="NextBranch" scrollEnabled={!reorder.active}
     refresh={ids.length && online && !limited ? () => {
       if (!reorder.isDragging()) void refresh(ids);
     } : undefined}
-    refreshing={refreshing} headerAction={<GlassAction icon="search" label="Search stations" accent={accent} onPress={openSearch} />}>
+    refreshing={refreshing} headerAction={ready === false ? undefined :
+      <GlassAction icon="search" label="Search stations" accent={accent} onPress={openSearch} />}>
     <View style={[ui.wrap, { justifyContent: 'space-between', columnGap: 4, rowGap: 0, marginBottom: 8 }]}>
       <View style={[ui.row, { gap: 7, flexShrink: 1 }]}>
         <Label size={17} bold accessibilityRole="header" style={{ flexShrink: 1 }}>Saved platforms</Label>
@@ -306,6 +327,7 @@ export function DeparturesScreen({ navigation, route }: Screen<'Departures'>) {
         <Label tone="dim" size={12} style={{ marginBottom: 10 }}>Pull down to refresh</Label>}
       <PlatformBoard selection={selection} station={discovery?.catalogue?.stationsByAnyId.get(selection.stationId)} style={effectiveStyle(mode, saved ?? paused)} state={state} now={now}
         online={online} limited={limited} expanded onReview={review} />
+      {saved && <Label tone="success" style={{ marginBottom: 8 }}>Platform saved</Label>}
       <View style={ui.wrap}>
         <Action primary onPress={() => {
           if (paused) {
@@ -313,12 +335,16 @@ export function DeparturesScreen({ navigation, route }: Screen<'Departures'>) {
             return;
           }
           const result = preferences.save(selection);
-          if (result === 'full') {
+          if (result === 'saved-with-offer') {
+            AccessibilityInfo.announceForAccessibility('Platform saved');
+            navigation.push('FirstSaveOffer', { selection });
+          } else if (result === 'full') {
             if (mockPlan === 'free') navigation.navigate('Plans', { pendingSave: selection });
             else navigation.navigate('Manage', { replacement: selection });
+          } else if (result === 'saved' || (result === 'duplicate' && saved)) {
+            navigation.popToTop();
           }
-          if (result === 'saved' || result === 'duplicate') navigation.popToTop();
-        }}>{paused ? 'Manage paused platform' : saved ? '✓ Saved' : 'Save platform'}</Action>
+        }}>{paused ? 'Manage paused platform' : saved ? 'Back to saved platforms' : 'Save platform'}</Action>
         <Action disabled={!online || limited || refreshing || state.pending || state.error === 'configuration' || state.error === 'invalid'}
           onPress={() => void refresh([selection.stationId])}>{refreshing ? 'Refreshing…' : 'Refresh'}</Action>
       </View>

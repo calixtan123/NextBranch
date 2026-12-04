@@ -1,12 +1,17 @@
 /** Exercises departure save actions with real preferences and shallow native UI boundaries. */
 import { Children, isValidElement, type ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import camden from '../assets/camden-mixed.json';
+import { catalogue as bundledCatalogue } from '../../src/lib/catalogue';
+import { anchorResponse } from '../../src/lib/northern/response-time';
+import { decodeSnapshot } from '../src/api';
 import { createCatalogue } from '../src/catalogue';
 import { createPreferences, selectionKey, type Selection } from '../src/preferences';
 import type { Screen } from '../src/navigation';
 import { DeparturesScreen, HomeScreen, ReviewCard } from '../src/LiveScreens';
 import { PlansScreen } from '../src/ManageScreens';
-import { PlatformBoard } from '../src/PlatformBoard';
+import { FirstSaveOfferScreen, MockPurchase, PlanComparison, WidgetSetup, WidgetSetupScreen } from '../src/OnboardingOffer';
+import { PlatformBoard, PlatformPreview } from '../src/PlatformBoard';
 import { Result } from '../src/theme';
 
 const hooks = vi.hoisted(() => ({
@@ -45,7 +50,7 @@ vi.mock('react', async importOriginal => ({
   },
 }));
 vi.mock('react-native', () => ({
-  View: 'View', Pressable: 'Pressable', Text: 'Text',
+  View: 'View', Pressable: 'Pressable', ScrollView: 'ScrollView', Text: 'Text',
   StyleSheet: { create: (styles: unknown) => styles }, useWindowDimensions: () => ({ fontScale: 1 }),
   AccessibilityInfo: { announceForAccessibility: hooks.announce },
   AppState: { currentState: 'active', addEventListener: hooks.appState },
@@ -487,21 +492,55 @@ it('routes a third Free save to Plans with replacement and saves it after trying
     stations: { get: () => ({}), isOnline: () => true, isRateLimited: () => false },
   });
   hooks.preferences.mockImplementation(preferences.get);
-  const navigation = { goBack: vi.fn(), navigate: vi.fn(), popToTop: vi.fn() };
+  const home = { key: 'current-home', name: 'Home' };
+  const navigation = {
+    goBack: vi.fn(), navigate: vi.fn(), popToTop: vi.fn(), reset: vi.fn(),
+    getState: () => ({ routes: [home, { name: 'Departures' }, { name: 'Plans' }] }),
+  };
   const departures = DeparturesScreen({ navigation, route: { params: { selection } } } as unknown as Screen<'Departures'>);
   saveAction(departures)!();
   expect(navigation.navigate).toHaveBeenCalledWith('Plans', { pendingSave: selection });
   expect(preferences.get().cards.map(card => card.platform)).toEqual(['A', 'B']);
 
-  const plans = PlansScreen({ navigation, route: { params: { pendingSave: selection } } } as unknown as Screen<'Plans'>);
-  const controls = screenElements(plans);
-  expect(controls.some(node => node.props.children === 'Example prices · £8.99/year or £1.49/month')).toBe(true);
+  const plans = () => render('plans', () => PlansScreen({ navigation, route: { params: { pendingSave: selection } } } as unknown as Screen<'Plans'>));
+  const controls = screenElements(plans());
+  expect(controls.some(node => node.type === PlanComparison)).toBe(true);
   controls.find(node => node.props.children === 'Replace a saved platform')!.props.onPress();
   expect(navigation.navigate).toHaveBeenLastCalledWith('Manage', { replacement: selection });
-  controls.find(node => node.props.children === 'Try Pro')!.props.onPress();
+  controls.find(node => node.type === MockPurchase)!.props.onActivate();
   expect(preferences.get().mockPlan).toBe('pro');
   expect(preferences.get().cards.map(card => card.platform)).toEqual(['A', 'B', 'C']);
-  expect(navigation.popToTop).toHaveBeenCalledOnce();
+  expect(navigation.popToTop).not.toHaveBeenCalled();
+  expect(navigation.reset).toHaveBeenCalledExactlyOnceWith({
+    index: 1, routes: [home, { name: 'WidgetSetup' }],
+  });
+});
+
+it('opens widget setup as a child of Plans when upgrading in Settings', async () => {
+  const catalogue = createCatalogue({ version: 1, platforms: [] });
+  const preferences = createPreferences({ getItem: async () => null, setItem: async () => undefined },
+    catalogue, undefined, undefined, [], undefined, undefined, { mockPlans: true });
+  await preferences.load();
+  hooks.runtime.mockReturnValue({ catalogue, preferences });
+  hooks.preferences.mockImplementation(preferences.get);
+  const navigation = { goBack: vi.fn(), navigate: vi.fn(), reset: vi.fn() };
+  const plans = () => render('plans', () => PlansScreen({ navigation, route: {} } as unknown as Screen<'Plans'>));
+
+  screenElements(plans()).find(node => node.type === MockPurchase)!.props.onActivate();
+
+  expect(navigation.navigate).toHaveBeenCalledExactlyOnceWith('WidgetSetup');
+  expect(navigation.reset).not.toHaveBeenCalled();
+  expect(preferences.get().mockPlan).toBe('pro');
+  screenElements(plans()).find(node => node.props.children === 'Widget setup')!.props.onPress();
+  expect(navigation.navigate).toHaveBeenLastCalledWith('WidgetSetup');
+});
+
+it('uses the stack back action for both explicit widget setup exits', () => {
+  const navigation = { goBack: vi.fn() };
+  const screen = WidgetSetupScreen({ navigation } as unknown as Screen<'WidgetSetup'>);
+  const content = screenElements(screen).find(node => node.type === WidgetSetup)!;
+  expect(screen.props.onBack).toBe(navigation.goBack);
+  expect(content.props.onDone).toBe(navigation.goBack);
 });
 
 it('shows a single Free sample ad and applies the current limit to Home', () => {
@@ -522,4 +561,164 @@ it('shows a single Free sample ad and applies the current limit to Home', () => 
     expect(nodes.some(node => node.props.accessibilityLabel === `2 of ${limit} saved platforms`)).toBe(true);
     expect(nodes.some(node => node.props.label === 'Add a platform')).toBe(limit > 2);
   }
+});
+
+it('waits for hydration, then lets a new user skip to usable Home or open guided search', async () => {
+  const catalogue = createCatalogue({ version: 1, platforms: [] });
+  const preferences = createPreferences({ getItem: async () => null, setItem: async () => undefined }, catalogue);
+  hooks.runtime.mockReturnValue({ catalogue, preferences,
+    stations: { get: () => ({}), isOnline: () => true, isRateLimited: () => false } });
+  hooks.preferences.mockImplementation(preferences.get);
+  const navigation = navigationForHome();
+  const screen = () => screenElements(renderHome(navigation.navigate, navigation));
+
+  expect(screen().some(node => node.props.children === 'Welcome aboard.')).toBe(false);
+  expect(renderHome(navigation.navigate, navigation).props.headerAction).toBeUndefined();
+  await preferences.load();
+  expect(screen().some(node => node.props.children === 'Welcome aboard.')).toBe(true);
+  screen().find(node => node.props.children === 'Set up later')!.props.onPress();
+  expect(navigation.navigate).not.toHaveBeenCalled();
+  expect(screen().some(node => node.props.label === 'Add a platform')).toBe(true);
+  expect(renderHome(navigation.navigate, navigation).props.headerAction?.props.label).toBe('Search stations');
+  expect(preferences.get().firstSaveCompleted).toBe(false);
+
+  const fresh = createPreferences({ getItem: async () => null, setItem: async () => undefined }, catalogue);
+  await fresh.load();
+  hooks.runtime.mockReturnValue({ ...hooks.runtime(), preferences: fresh });
+  hooks.preferences.mockImplementation(fresh.get);
+  screen().find(node => node.props.children === 'Find my Tube station')!.props.onPress();
+  expect(navigation.navigate).toHaveBeenLastCalledWith('Search', { guided: true });
+  expect(fresh.get().welcomeDismissed).toBe(true);
+});
+
+it('opens the first-save sheet once above the saved departure board, including with unavailable predictions', async () => {
+  const selection: Selection = { stationId: '940GZZLUCTN', platform: 'A', direction: 'Southbound' };
+  const catalogue = createCatalogue({ version: 1, platforms: [selection] });
+  const storage = { getItem: async () => null, setItem: vi.fn(async (_key: string, _value: string) => undefined) };
+  const preferences = createPreferences(storage, catalogue, undefined, undefined, [], undefined, undefined, { mockPlans: true });
+  await preferences.load();
+  hooks.runtime.mockReturnValue({ catalogue, preferences,
+    stations: { get: () => ({ pending: false, error: 'unavailable' }), isOnline: () => true, isRateLimited: () => false } });
+  hooks.preferences.mockImplementation(preferences.get);
+  const navigation = { goBack: vi.fn(), navigate: vi.fn(), push: vi.fn(), popToTop: vi.fn() };
+  const board = () => DeparturesScreen({ navigation, route: { params: { selection } } } as unknown as Screen<'Departures'>);
+
+  const save = saveAction(board())!;
+  save();
+  save();
+
+  expect(navigation.push).toHaveBeenCalledExactlyOnceWith('FirstSaveOffer', { selection });
+  expect(navigation.popToTop).not.toHaveBeenCalled();
+  expect(hooks.announce).toHaveBeenCalledWith('Platform saved');
+  const savedBoard = screenElements(board());
+  expect(savedBoard.find(node => node.type === PlatformBoard)?.props.selection).toEqual(selection);
+  expect(savedBoard.some(node => node.props.children === 'Platform saved')).toBe(true);
+  await preferences.flush();
+  expect(JSON.parse(storage.setItem.mock.lastCall![1])).toMatchObject({ cards: [selection], firstSaveCompleted: true });
+});
+
+it('dismisses the saved-platform offer without changing the plan and offers widget setup after a mock activation', async () => {
+  const selection: Selection = { stationId: '940GZZLUCTN', platform: 'A', direction: 'Southbound' };
+  const catalogue = createCatalogue({ version: 1, platforms: [selection] });
+  const preferences = createPreferences({ getItem: async () => null, setItem: async () => undefined },
+    catalogue, undefined, undefined, [], undefined, undefined, { mockPlans: true });
+  await preferences.load();
+  expect(preferences.save(selection)).toBe('saved-with-offer');
+  hooks.runtime.mockReturnValue({ catalogue, preferences,
+    stations: { get: () => ({}), isOnline: () => true, isRateLimited: () => false } });
+  hooks.preferences.mockImplementation(preferences.get);
+  const navigation = { goBack: vi.fn() };
+  const offer = () => screenElements(render('offer', () =>
+    FirstSaveOfferScreen({ navigation, route: { params: { selection } } } as unknown as Screen<'FirstSaveOffer'>)));
+
+  // iOS form sheets size their native scroll view to the sheet. The heading and
+  // choices must share that scroll layout so no fixed sibling can cover them.
+  const scroll = offer().find(node => node.type === 'ScrollView');
+  const content = screenElements(scroll?.props.children);
+  expect(content.some(node => node.props.children === 'Platform saved')).toBe(true);
+  expect(content.some(node => node.type === PlanComparison)).toBe(true);
+  const purchase = content.find(node => node.type === MockPurchase)!;
+  const actions = screenElements(render('offer-purchase', () => MockPurchase(purchase.props as Parameters<typeof MockPurchase>[0])));
+  actions.find(node => node.props.children === 'Continue free')!.props.onPress();
+  expect(navigation.goBack).toHaveBeenCalledOnce();
+  expect(preferences.get()).toMatchObject({ cards: [selection], mockPlan: 'free' });
+
+  actions.find(node => node.props.children === 'Simulate Pro purchase')!.props.onPress();
+  expect(offer().some(node => node.type === WidgetSetup)).toBe(true);
+  expect(preferences.get()).toMatchObject({ cards: [selection], mockPlan: 'pro' });
+});
+
+it.each([
+  { online: true, age: 0, error: null, notice: undefined },
+  { online: false, age: 0, error: null, notice: 'Offline. Predictions may be outdated' },
+  { online: true, age: 61_000, error: null, notice: 'Departures are over 60 seconds old' },
+  { online: true, age: 0, error: 'timeout', notice: 'Departures request failed. Predictions may be outdated' },
+])('shows widget preview countdowns only while departures are current ($online, $age, $error)', ({ online, age, error, notice }) => {
+  const selection: Selection = { stationId: camden.station.id, platform: 'A', direction: 'Southbound' };
+  const receivedAt = Date.parse(camden.observedAt);
+  const snapshot = anchorResponse(decodeSnapshot({
+    ...camden, generatedAt: new Date(receivedAt + age).toISOString(),
+  }, selection.stationId), 0, 0);
+  hooks.runtime.mockReturnValue({
+    stations: { get: () => ({ snapshot, pending: false, error }), isOnline: () => online, isRateLimited: () => false },
+  });
+  hooks.preferences.mockReturnValue({ cards: [selection], mode: 'amber', mockPlan: 'free' });
+  const navigation = { goBack: vi.fn() };
+  const screen = render('offer', () =>
+    FirstSaveOfferScreen({ navigation, route: { params: { selection } } } as unknown as Screen<'FirstSaveOffer'>));
+  const preview = screenElements(screen).find(node => node.type === PlatformPreview)!;
+
+  expect(preview.props.rows).toHaveLength(notice ? 0 : 2);
+  if (notice) {
+    const content = render('preview', () => PlatformPreview(preview.props as Parameters<typeof PlatformPreview>[0]));
+    expect(screenElements(content).some(node => node.props.children === notice)).toBe(true);
+  }
+});
+
+it('labels partial coverage when the saved platform shares feeds', () => {
+  const selection: Selection = {
+    stationId: 'HUBKWG', platform: '1', direction: 'Eastbound',
+    physicalPlatformId: 'HUBKWG-Plat01-EB-district|london-overground',
+  };
+  const snapshot = anchorResponse(decodeSnapshot({
+    ...camden,
+    station: { id: selection.stationId, name: 'Kew Gardens' },
+    platforms: [{ ...camden.platforms[0], physicalPlatformId: selection.physicalPlatformId }],
+    catalogue: {
+      stationId: selection.stationId, liveState: 'partial', platforms: [],
+      feeds: [
+        { lineId: 'district', stopAreaId: '940GZZLUKWG', liveState: 'available' },
+        { lineId: 'mildmay', stopAreaId: '910GKEWGRDN', liveState: 'unavailable' },
+      ],
+    },
+  }, selection.stationId), 0, 0);
+  hooks.runtime.mockReturnValue({
+    discovery: { catalogue: bundledCatalogue },
+    stations: { get: () => ({ snapshot, pending: false, error: null }), isOnline: () => true, isRateLimited: () => false },
+  });
+  hooks.preferences.mockReturnValue({ cards: [selection], mode: 'amber', mockPlan: 'free' });
+  const navigation = { goBack: vi.fn() };
+  const screen = render('offer', () =>
+    FirstSaveOfferScreen({ navigation, route: { params: { selection } } } as unknown as Screen<'FirstSaveOffer'>));
+  const preview = screenElements(screen).find(node => node.type === PlatformPreview)!;
+  const content = render('preview', () => PlatformPreview(preview.props as Parameters<typeof PlatformPreview>[0]));
+
+  expect(preview.props.rows).toHaveLength(0);
+  expect(screenElements(content).some(node => node.props.children === 'Some live departures temporarily unavailable')).toBe(true);
+});
+
+it('compares the mock plans and lets riders select either example price before activation', () => {
+  const comparison = screenElements(PlanComparison());
+  for (const value of ['With ads', 'Ad-free', 'Up to 2', 'Up to 7']) {
+    expect(comparison.some(node => node.props.children === value)).toBe(true);
+  }
+
+  const onActivate = vi.fn();
+  const purchase = () => screenElements(render('purchase', () => MockPurchase({ onActivate })));
+  expect(purchase().find(node => node.props.detail === '£8.99 per year')?.props.selected).toBe(true);
+  purchase().find(node => node.props.detail === '£1.49 per month')!.props.onPress();
+  expect(purchase().find(node => node.props.detail === '£1.49 per month')?.props.selected).toBe(true);
+  expect(onActivate).not.toHaveBeenCalled();
+  purchase().find(node => node.props.children === 'Simulate Pro purchase')!.props.onPress();
+  expect(onActivate).toHaveBeenCalledOnce();
 });

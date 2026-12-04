@@ -7,6 +7,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { DeparturesScreen, HomeScreen } from './LiveScreens';
 import { AboutScreen, AppearanceScreen, CardDisplayScreen, ManageScreen, PlansScreen, SettingsScreen } from './ManageScreens';
 import { navigationRef, plansLinking, type Routes } from './navigation';
+import { FirstSaveOfferScreen, WidgetSetupScreen } from './OnboardingOffer';
 import { createRuntime } from './runtime';
 import { Runtime } from './screen-context';
 import { PickerScreen, PlatformDetailsScreen, SearchScreen } from './SearchScreens';
@@ -28,7 +29,7 @@ export function App() {
     const screen = navigationRef.getCurrentRoute();
     if (screen?.name === 'Home') {
       stations.own(preferences.get().cards.filter(catalogue.has).map(card => card.stationId));
-    } else if (screen?.name === 'Departures') {
+    } else if (screen?.name === 'Departures' || screen?.name === 'FirstSaveOffer') {
       const selection = (screen.params as Routes['Departures']).selection;
       stations.own(catalogue.has(selection) ? [selection.stationId] : []);
     } else {
@@ -108,6 +109,9 @@ export function App() {
               <Stack.Screen name="Manage" component={ManageScreen} />
               <Stack.Screen name="Settings" component={SettingsScreen} />
               {mockPlan && <Stack.Screen name="Plans" component={PlansScreen} />}
+              {mockPlan && <Stack.Screen name="WidgetSetup" component={WidgetSetupScreen} />}
+              {mockPlan && <Stack.Screen name="FirstSaveOffer" component={FirstSaveOfferScreen}
+                options={{ presentation: 'formSheet', sheetAllowedDetents: [0.94], sheetGrabberVisible: true }} />}
               <Stack.Screen name="About" component={AboutScreen} />
               <Stack.Screen name="Appearance" component={AppearanceScreen} />
               <Stack.Screen name="CardDisplay" component={CardDisplayScreen} />

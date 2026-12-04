@@ -15,6 +15,8 @@ export function savedCardLimit(plan?: MockPlan): number {
 type Undo = { card: Card; index: number; expiresAt: number };
 type State = {
   ready: boolean;
+  welcomeDismissed: boolean;
+  firstSaveCompleted: boolean;
   interfaceTheme?: InterfaceTheme;
   cards: readonly Card[];
   pausedCards: readonly Card[];
@@ -25,10 +27,11 @@ type State = {
   removal: Undo | null;
 };
 type Storage = { getItem(key: string): Promise<string | null>; setItem(key: string, value: string): Promise<void> };
-type Save = 'saved' | 'duplicate' | 'full' | 'invalid';
+type Save = 'saved' | 'saved-with-offer' | 'duplicate' | 'full' | 'invalid';
 type UndoResult = 'restored' | 'full' | 'expired' | 'invalid';
 const style = (value: unknown): Style | undefined => value === 'amber' || value === 'modern' ? value : undefined;
 const persistenceWarning = 'Changes may only be available for this session.';
+const completedOnboarding = { welcomeDismissed: true, firstSaveCompleted: true };
 
 type Decoded = { kind: 'valid' | 'corrupt'; preferences: Partial<State> } | { kind: 'future' };
 const resetWarning = 'Some saved platform preferences were corrupt and have been reset. Valid preferences were kept.';
@@ -84,8 +87,15 @@ function decode(raw: string | null, isKnownStation: (id: string) => boolean, can
   const recent = [...new Set(validRecentIds.map(canonicalStationId))].slice(0, 2);
   const interfaceTheme = data.interfaceTheme === 'light' || data.interfaceTheme === 'dark' ? data.interfaceTheme : undefined;
   if (data.interfaceTheme !== undefined && interfaceTheme === undefined) corrupt = true;
+  const { welcomeDismissed, firstSaveCompleted } = data;
+  if ((welcomeDismissed !== undefined && typeof welcomeDismissed !== 'boolean') ||
+      (firstSaveCompleted !== undefined && typeof firstSaveCompleted !== 'boolean')) corrupt = true;
+  // An existing inventory or a legacy snapshot is evidence that this device has already used the app.
+  const onboarding = !corrupt && !cards.length && !paused.length &&
+    typeof welcomeDismissed === 'boolean' && firstSaveCompleted === false
+    ? { welcomeDismissed, firstSaveCompleted } : completedOnboarding;
   return { kind: corrupt ? 'corrupt' : 'valid', preferences: {
-    ...splitCards(cards, mockPlan, paused), mockPlan,
+    ...splitCards(cards, mockPlan, paused), ...onboarding, mockPlan,
     mode: style(data.mode) ?? (data.mode === 'custom' ? 'custom' : 'amber'), recent, interfaceTheme,
   } };
 }
@@ -116,8 +126,10 @@ export function createPreferences(
   const storageKey = mockPlans ? legacyStorageKey + '.testflight-plans' : legacyStorageKey;
   const initialPlan = mockPlans ? 'free' : undefined;
   const defaults = mockPlans ? splitCards(initialCards, initialPlan) : { cards: initialCards, pausedCards: [] };
+  const seeded = initialCards.length > 0;
   let state: State = {
     ready: false, cards: [], pausedCards: [], mockPlan: initialPlan, mode: 'amber', recent: [], warning: null, removal: null,
+    welcomeDismissed: seeded, firstSaveCompleted: seeded,
   };
   let writeQueue = Promise.resolve();
   let writable = true;
@@ -130,8 +142,8 @@ export function createPreferences(
   };
   const persist = (snapshot: State, clearWarning: boolean) => {
     if (!writable) return;
-    const { cards, mode, recent, interfaceTheme, mockPlan, pausedCards } = snapshot;
-    const payload = JSON.stringify({ version: 1, cards, mode, recent, interfaceTheme,
+    const { cards, mode, recent, interfaceTheme, mockPlan, pausedCards, welcomeDismissed, firstSaveCompleted } = snapshot;
+    const payload = JSON.stringify({ version: 1, cards, mode, recent, interfaceTheme, welcomeDismissed, firstSaveCompleted,
       ...(mockPlan && { mockPlan, pausedCards }),
     });
     writeQueue = writeQueue.then(async () => {
@@ -165,34 +177,44 @@ export function createPreferences(
         raw = await storage.getItem(storageKey);
         if (mockPlans && raw === null) {
           raw = await storage.getItem(legacyStorageKey);
-          fromLegacy = true;
+          fromLegacy = raw !== null;
         }
       } catch {
         writable = false;
-        publish({ ready: true, ...defaults, warning: 'Could not read platform preferences. ' + persistenceWarning });
+        publish({ ready: true, ...defaults, ...completedOnboarding, warning: 'Could not read platform preferences. ' + persistenceWarning });
         return;
       }
       const decoded = decode(raw, isKnownStation, canonicalStationId, catalogue, mockPlans, fromLegacy);
       if (decoded.kind === 'future') {
         if (fromLegacy) {
-          commit({ ready: true, ...defaults, warning: 'Legacy platform preferences were saved by a newer app version.' }, false);
+          commit({ ready: true, ...defaults, ...completedOnboarding,
+            warning: 'Legacy platform preferences were saved by a newer app version.' }, false);
           return;
         }
         writable = false;
-        publish({ ready: true, ...defaults, warning: 'Platform preferences were saved by a newer app version. ' + persistenceWarning });
+        publish({ ready: true, ...defaults, ...completedOnboarding,
+          warning: 'Platform preferences were saved by a newer app version. ' + persistenceWarning });
         return;
       }
-      const recovered = { ...defaults, ...decoded.preferences, ready: true, warning: decoded.kind === 'corrupt' ? resetWarning : null };
+      const recovered = { ...defaults, ...decoded.preferences, ready: true,
+        ...(seeded || decoded.kind === 'corrupt' ? completedOnboarding : {}),
+        warning: decoded.kind === 'corrupt' ? resetWarning : null };
       if (decoded.kind === 'corrupt' || fromLegacy) commit(recovered, false);
       else publish(recovered);
     })(),
     flush: () => writeQueue,
+    /** Leaves the Welcome screen without consuming the first successful save. */
+    dismissWelcome() {
+      if (state.ready && !state.welcomeDismissed) commit({ welcomeDismissed: true });
+    },
+    /** Saves a reviewed platform and reserves the one-time Free offer in the same snapshot. */
     save(selection: Selection): Save {
       if (!canSave(selection)) return 'invalid';
       if (contains(selectionKey(selection))) return 'duplicate';
       if (state.cards.length >= savedCardLimit(state.mockPlan)) return 'full';
-      commit({ cards: [...state.cards, { ...selection }] });
-      return 'saved';
+      const showOffer = state.mockPlan === 'free' && !state.firstSaveCompleted;
+      commit({ cards: [...state.cards, { ...selection }], ...completedOnboarding });
+      return showOffer ? 'saved-with-offer' : 'saved';
     },
     replace(oldKey: string, selection: Selection): boolean {
       const index = indexOf(oldKey);
