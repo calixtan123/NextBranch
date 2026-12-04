@@ -41,7 +41,7 @@ export function connectSavedPlatformWidgets({
       restoreBoards();
       return;
     }
-    // Suspension invalidates the app's timing anchor, but the widget has its own expiry.
+    // While the app is inactive, the widget uses its own expiry.
     if (!stations.isActive()) return;
     const observationNow = now();
     const wallNow = Date.now();

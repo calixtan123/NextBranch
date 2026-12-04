@@ -7,6 +7,7 @@ import { plansLinking } from '../src/navigation';
 import { createPreferences } from '../src/preferences';
 import { createCatalogue } from '../src/catalogue';
 import { createStationOwner } from '../src/station-owner';
+import { boardRows } from '../src/board-model';
 import { decodeSnapshot, type StationTransport } from '../src/api';
 import camden from '../assets/camden-mixed.json';
 
@@ -267,6 +268,40 @@ it('disables fallback HTTP probes before subscribing to native connectivity', ()
     expect(configuration.reachabilityShouldRun()).toBe(false);
     expect(configuration.useNativeReachability).not.toBe(false);
     expect(boundary.configureNetwork.mock.invocationCallOrder[0]).toBeLessThan(boundary.subscribeNetwork.mock.invocationCallOrder[0]);
+  } finally {
+    app.cleanup();
+  }
+});
+
+it('shows cached departures on a quick return and keeps the original polling schedule', async () => {
+  vi.useFakeTimers({ now: Date.parse(camden.observedAt) });
+  const transport = vi.fn<StationTransport>(async () => successfulSnapshot);
+  const app = mountLifecycle(transport);
+  const selection = { stationId, platform: 'A', direction: 'Southbound' } as const;
+  const snapshot = () => app.stations.get(stationId).snapshot;
+  try {
+    app.ready();
+    await vi.advanceTimersByTimeAsync(0);
+    const cached = snapshot();
+    expect(cached).toBeDefined();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    boundary.foreground!('inactive');
+    boundary.foreground!('background');
+    await vi.advanceTimersByTimeAsync(5_000);
+    boundary.foreground!('active');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(transport).toHaveBeenCalledOnce();
+    expect(snapshot()).toBe(cached);
+    const rows = boardRows(snapshot(), selection, performance.now(), 3);
+    expect(rows).toHaveLength(3);
+    expect(rows).toEqual(boardRows(successfulSnapshot, selection, Date.now(), 3));
+
+    await vi.advanceTimersByTimeAsync(successfulSnapshot.refreshAfterSeconds * 1_000 - 10_001);
+    expect(transport).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transport).toHaveBeenCalledTimes(2);
   } finally {
     app.cleanup();
   }

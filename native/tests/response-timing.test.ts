@@ -63,8 +63,10 @@ it('expires assigned and unassigned rows on one reference and invalidates suspen
     elapsed = 3_600_000;
     expect(boardRows(owner.get(id).snapshot, selection, elapsed, 3)).toEqual([]);
     expect(unassignedCount(owner.get(id).snapshot, elapsed)).toBe(0);
-    elapsed = 0; // Model a platform clock which stopped while the app was suspended.
+    elapsed = 0;
     owner.setActive(false);
+    // Model a platform clock which stopped while the app was suspended.
+    await vi.advanceTimersByTimeAsync(3_600_000);
     fail = true;
     owner.setActive(true);
     expect(isStale(owner.get(id), elapsed, true)).toBe(true);
