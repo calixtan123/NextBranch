@@ -3,7 +3,7 @@ import { Children, isValidElement, type ReactElement, type ReactNode } from 'rea
 import { View } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 import { LineLabels } from '../src/LineLabels';
-import { PlatformBoard } from '../src/PlatformBoard';
+import { PlatformBoard, PlatformPreview } from '../src/PlatformBoard';
 import { Label, paletteFor } from '../src/theme';
 import type { Snapshot } from '../src/api';
 
@@ -69,6 +69,21 @@ function flattenStyle(style: unknown): Record<string, unknown> {
   if (Array.isArray(style)) return Object.assign({}, ...style.map(flattenStyle));
   return style && typeof style === 'object' ? style as Record<string, unknown> : {};
 }
+
+it('uses the amber board’s dot-matrix countdown and accessible label in the welcome sample', () => {
+  boundary.width = 350;
+  try {
+    const preview = PlatformPreview({ label: 'Example departure board', station: 'Camden Town',
+      platform: 'Southbound Platform 2', style: 'amber', rows: [{ destination: 'Morden via Bank', countdown: '3 min' }] });
+    const node = elements(preview).find(item => 'row' in item.props)!;
+    const row = (node.type as (props: Element['props']) => Element)(node.props);
+    expect(row.props).toMatchObject({ accessibilityLabel: '1, Morden via Bank, 3 min' });
+    const [, , time] = Children.toArray(row.props.children) as Element[];
+    expect(elements(time).flatMap(item => 'value' in item.props ? [item.props.value] : [])).toEqual(['3', 'min']);
+  } finally {
+    boundary.width = 0;
+  }
+});
 
 it.each([
   { width: 350, fontScale: 1, stacked: false },

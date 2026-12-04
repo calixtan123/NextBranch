@@ -67,23 +67,7 @@ export function MockPurchase({ onActivate, onContinueFree }: { onActivate: () =>
 
 /** Offers skippable, on-device instructions for adding the real Home Screen widget. */
 export function WidgetSetup({ navigation, onDone }: { navigation: WidgetSetupNavigation; onDone: () => void }) {
-  const [showSteps, setShowSteps] = useState(false);
-  return <View style={{ gap: 12 }}>
-    {showSteps ? <>
-      <Label size={25} bold accessibilityRole="header">Add the Saved Platforms widget</Label>
-      <WidgetSetupAnimation navigation={navigation} testID="widget-setup-lesson" />
-      <Label>1. On your iPhone Home Screen, touch and hold an empty area until the apps jiggle.</Label>
-      <Label>2. Tap Edit, then Add Widget. Search for NextBranch and select Saved Platforms.</Label>
-      <Label>3. Swipe to the medium or large size, then tap Add Widget.</Label>
-      <Action primary onPress={onDone}>Done</Action>
-    </> : <>
-      <Label tone="success" bold>Pro is active</Label>
-      <Label size={25} bold accessibilityRole="header">See departures on your Home Screen</Label>
-      <Label>Add the Saved Platforms widget to see the boards you saved in NextBranch.</Label>
-      <Action primary onPress={() => setShowSteps(true)}>Set up the widget</Action>
-      <Action onPress={onDone}>Later</Action>
-    </>}
-  </View>;
+  return <WidgetSetupAnimation navigation={navigation} onDone={onDone} testID="widget-setup-lesson" />;
 }
 
 /** Opens optional widget setup as a stack screen with one consistent back destination. */
@@ -128,7 +112,7 @@ export function FirstSaveOfferScreen({ navigation, route }: Screen<'FirstSaveOff
       {mockPlan === 'pro' ? <WidgetSetup navigation={navigation} onDone={navigation.goBack} /> : <>
         <Label tone="success" bold>Platform saved</Label>
         <Label size={25} bold accessibilityRole="header">Your next train on your Home Screen</Label>
-        <PlatformPreview label="Widget preview" station={stationName} platform={platformName(selection)}
+        <PlatformPreview label="Saved departure board" station={stationName} platform={platformName(selection)}
           style={effectiveStyle(mode, saved)} rows={previewRows}
           emptyMessage={status.tone === 'success' ? undefined : status.label} />
         {caveats.length > 0 && <Label tone="dim" size={13}>{caveats.join('\n')}</Label>}

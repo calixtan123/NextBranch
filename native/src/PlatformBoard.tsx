@@ -66,13 +66,14 @@ const Led = memo(function Led({ value, scale }: { value: string; scale: number }
   </View>;
 });
 
-function rowLabel(row: Row, index: number, expanded: boolean) {
+function rowLabel(row: Pick<Row, 'identity' | 'countdown'>, index: number, expectedArrival?: string) {
   return [String(index + 1), row.identity, row.countdown,
-    expanded ? `Expected at ${londonTime(row.expectedArrival)} London time` : null].filter(Boolean).join(', ');
+    expectedArrival ? `Expected at ${londonTime(expectedArrival)} London time` : null].filter(Boolean).join(', ');
 }
 
-function TrainRow({ row, index, style, width, expanded, last }: {
-  row: Row; index: number; style: Style; width: number; expanded: boolean; last: boolean;
+function TrainRow({ row, index, style, width, expectedArrival, last }: {
+  row: Pick<Row, 'identity' | 'countdown'>; index: number; style: Style; width: number;
+  expectedArrival?: string; last: boolean;
 }) {
   const { fontScale } = useWindowDimensions();
   const isAmber = style === 'amber';
@@ -88,10 +89,10 @@ function TrainRow({ row, index, style, width, expanded, last }: {
   const stacked = fontScale > 1.35 || (!isAmber && width > 0 && width < modernStackWidth * Math.max(1, fontScale));
   const modernCountdown = !isAmber && <Text style={[styles.modernGlow, styles.modernCountdown,
     !stacked && styles.rightAligned]}>{countdown}</Text>;
-  const expected = expanded && <Text style={isAmber
+  const expected = expectedArrival && <Text style={isAmber
     ? { color: board.text, fontFamily: 'Avenir Next', fontSize: 10, opacity: .82 }
-    : styles.modernExpected}>{londonTime(row.expectedArrival)}</Text>;
-  return <View accessible accessibilityLabel={rowLabel(row, index, expanded)}
+    : styles.modernExpected}>{londonTime(expectedArrival)}</Text>;
+  return <View accessible accessibilityLabel={rowLabel(row, index, expectedArrival)}
     style={[ui.row, {
       minHeight: 37, paddingVertical: 3, gap, alignItems: stacked ? 'flex-start' : 'center',
       borderBottomWidth: last ? 0 : 1, borderBottomColor: board.rule,
@@ -108,7 +109,7 @@ function TrainRow({ row, index, style, width, expanded, last }: {
           : [styles.modernGlow, styles.modernIdentity]}>{text}</Text>}
       {stacked && (isAmber
         ? <Text style={{ color: board.text, fontFamily: 'Avenir Next', fontSize: 14 }}>
-          {countdown}{expanded && ' · ' + londonTime(row.expectedArrival)}
+          {countdown}{expectedArrival && ' · ' + londonTime(expectedArrival)}
         </Text>
         : <>{modernCountdown}{expected}</>)}
     </View>
@@ -125,14 +126,13 @@ function TrainRow({ row, index, style, width, expanded, last }: {
 /** Formats a catalogue selection independently of feed content. */
 export const platformName = (selection: Selection) => platformPickerTitle(selection.direction, selection.platform);
 
-/** Presents a labelled example or widget preview without implying live board status. */
+/** Presents a labelled example or saved board preview without implying live board status. */
 export function PlatformPreview({ label, station, platform, style, rows, emptyMessage = 'Departures appear when available' }: {
   label: string; station: string; platform: string; style: Style; emptyMessage?: string;
   rows: readonly { destination: string; countdown: string }[];
 }) {
   const colors = usePalette();
   const board = boardPalette[style];
-  const { fontScale } = useWindowDimensions();
   const [width, setWidth] = useState(0);
   return <View style={{ borderRadius: 12, overflow: 'hidden', borderWidth: 1, borderColor: colors.border }}>
     <View style={{ backgroundColor: colors.surface, paddingHorizontal: 12, paddingVertical: 10, gap: 3 }}>
@@ -140,18 +140,14 @@ export function PlatformPreview({ label, station, platform, style, rows, emptyMe
       <Label size={19} bold>{station}</Label>
       <Label size={14} tone="dim">{platform}</Label>
     </View>
-    <View style={{ backgroundColor: board.background, paddingHorizontal: 12, paddingVertical: 4, borderTopWidth: 1,
-      borderColor: board.frame }} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
-      {rows.length ? rows.map(({ destination, countdown }, index) => <View key={index} accessible
-        accessibilityLabel={`${destination}, ${countdown}`} style={[ui.row, { gap: 8, paddingVertical: 8,
-          borderBottomWidth: index + 1 < rows.length ? 1 : 0, borderBottomColor: board.rule }]}>
-        <View style={{ flex: 1, minWidth: 0, alignItems: 'flex-start', gap: 5 }}>
-          {width > 0 && layoutFor(style, fontScale, destination) === 'matrix' ? wrapMatrix(destination, Math.max(20, width - 95), .8)
-            .map((line, part) => <Led key={part} value={line} scale={.8} />)
-            : <Label size={15} style={{ color: board.text }}>{destination}</Label>}
-        </View>
-        <Label size={14} bold style={{ color: board.text, flexShrink: 1, textAlign: 'right' }}>{countdown}</Label>
-      </View>) : <Label size={13} style={{ color: board.text, paddingVertical: 8 }}>{emptyMessage}</Label>}
+    <View style={{ backgroundColor: board.background, paddingHorizontal: 9, paddingVertical: 4,
+      borderTopWidth: 1, borderColor: board.frame }}>
+      <View onLayout={event => setWidth(event.nativeEvent.layout.width)}>
+        {rows.length ? rows.map(({ destination, countdown }, index) => <TrainRow key={index}
+          row={{ identity: destination, countdown }} index={index} style={style} width={width}
+          last={index === rows.length - 1} />)
+          : <Label size={13} style={{ color: board.text, paddingVertical: 8 }}>{emptyMessage}</Label>}
+      </View>
     </View>
   </View>;
 }
@@ -205,7 +201,7 @@ export function PlatformBoard({ selection, style, state, now, online, limited, e
       </View>
       <View onLayout={event => setWidth(event.nativeEvent.layout.width)}>
         {rows.map((row, index) => <TrainRow key={row.id} row={row} index={index} style={style}
-          width={width} expanded={expanded} last={index === rows.length - 1} />)}
+          width={width} expectedArrival={expanded ? row.expectedArrival : undefined} last={index === rows.length - 1} />)}
         {!rows.length && <Label size={12} accessible={cooldown ? !onOpen : undefined} style={{ color: board.text, padding: 8 }}>
           {emptyStatus}
         </Label>}
@@ -223,7 +219,7 @@ export function PlatformBoard({ selection, style, state, now, online, limited, e
       {caveats.join('\n')}
     </Label>}
   </>;
-  const description = [...new Set([name, platformName(selection), lineNames, ...rows.map((row, index) => rowLabel(row, index, false)),
+  const description = [...new Set([name, platformName(selection), lineNames, ...rows.map((row, index) => rowLabel(row, index)),
     !rows.length ? emptyStatus : null, ...caveats, status.label].filter(Boolean))].join('. ');
   return <View style={{
     backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1,

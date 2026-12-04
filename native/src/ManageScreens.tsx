@@ -246,8 +246,13 @@ export function SettingsScreen({ navigation }: Screen<'Settings'>) {
     <Result title="Appearance" detail="Card display styles" onPress={() => navigation.navigate('Appearance')} />
     <Result title="Manage cards" detail="Customise, reorder or remove platforms" onPress={() => navigation.navigate('Manage')} />
     {mockPlan && <Result title="Plans" detail="TestFlight Free and Pro" onPress={() => navigation.navigate('Plans')} />}
-    {preferences.canResetOnboarding() && <Result title="Reset onboarding" detail="Return to the welcome screen" onPress={() => {
-      if (preferences.resetOnboarding()) navigation.popToTop();
+    {preferences.canResetOnboarding() && <Result title="Restart onboarding" detail="Clear test data and start over" onPress={() => {
+      Alert.alert('Restart onboarding?', 'This clears your saved and paused platforms, recent stations, and display settings, and switches your test plan to Free.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Restart', style: 'destructive', onPress: async () => {
+          if (await preferences.resetOnboarding()) navigation.popToTop();
+        } },
+      ]);
     }} />}
     <Result title="About and privacy" detail="Beta feedback, data use and coverage" onPress={() => navigation.navigate('About')} />
   </Surface>;

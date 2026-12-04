@@ -33,6 +33,10 @@ type UndoResult = 'restored' | 'full' | 'expired' | 'invalid';
 const style = (value: unknown): Style | undefined => value === 'amber' || value === 'modern' ? value : undefined;
 const persistenceWarning = 'Changes may only be available for this session.';
 const completedOnboarding = { welcomeDismissed: true, firstSaveCompleted: true };
+const firstRun = {
+  cards: [], pausedCards: [], mode: 'amber', recent: [], interfaceTheme: undefined,
+  removal: null, welcomeDismissed: false, firstSaveCompleted: false,
+} satisfies Partial<State>;
 
 type Decoded = { kind: 'valid' | 'corrupt'; preferences: Partial<State> } | { kind: 'future' };
 const resetWarning = 'Some saved platform preferences were corrupt and have been reset. Valid preferences were kept.';
@@ -91,7 +95,7 @@ function decode(raw: string | null, isKnownStation: (id: string) => boolean, can
   const { welcomeDismissed, firstSaveCompleted } = data;
   if ((welcomeDismissed !== undefined && typeof welcomeDismissed !== 'boolean') ||
       (firstSaveCompleted !== undefined && typeof firstSaveCompleted !== 'boolean')) corrupt = true;
-  // Only the isolated mock snapshot can explicitly replay onboarding with an existing inventory.
+  // Older mock snapshots may have replayed onboarding while keeping their inventory.
   const onboarding = !corrupt && (fromMock || (!cards.length && !paused.length)) &&
     typeof welcomeDismissed === 'boolean' && firstSaveCompleted === false
     ? { welcomeDismissed, firstSaveCompleted } : completedOnboarding;
@@ -129,10 +133,10 @@ export function createPreferences(
   const defaults = mockPlans ? splitCards(initialCards, initialPlan) : { cards: initialCards, pausedCards: [] };
   const seeded = initialCards.length > 0;
   let state: State = {
-    ready: false, cards: [], pausedCards: [], mockPlan: initialPlan, mode: 'amber', recent: [], warning: null, removal: null,
-    welcomeDismissed: seeded, firstSaveCompleted: seeded,
+    ...firstRun, ready: false, mockPlan: initialPlan, warning: null, ...(seeded ? completedOnboarding : {}),
   };
-  let writeQueue = Promise.resolve();
+  let writeQueue = Promise.resolve(true);
+  let resetGeneration = 0;
   let writable = true;
   let loading: Promise<void> | undefined;
   let undoChoice: Undo | null = null;
@@ -141,24 +145,32 @@ export function createPreferences(
     state = { ...state, ...patch };
     listeners.forEach(listener => listener());
   };
-  const persist = (snapshot: State, clearWarning: boolean) => {
-    if (!writable) return;
+  const persist = (snapshot: State, onSaved?: () => void, failure = 'Could not save platform preferences. ' + persistenceWarning) => {
+    if (!writable) return Promise.resolve(false);
+    const generation = resetGeneration;
     const { cards, mode, recent, interfaceTheme, mockPlan, pausedCards, welcomeDismissed, firstSaveCompleted } = snapshot;
     const payload = JSON.stringify({ version: 1, cards, mode, recent, interfaceTheme, welcomeDismissed, firstSaveCompleted,
       ...(mockPlan && { mockPlan, pausedCards }),
     });
     writeQueue = writeQueue.then(async () => {
+      // A confirmed reset supersedes queued writes from the previous session.
+      if (generation !== resetGeneration) return false;
       try {
         await storage.setItem(storageKey, payload);
-        if (clearWarning && state.warning) publish({ warning: null });
       } catch {
-        publish({ warning: 'Could not save platform preferences. ' + persistenceWarning });
+        publish({ warning: failure });
+        return false;
       }
+      onSaved?.();
+      return true;
     });
+    return writeQueue;
   };
   const commit = (patch: Partial<State>, clearWarning = true) => {
     // Enqueue the snapshot before ready subscribers can create a later transaction.
-    persist({ ...state, ...patch }, clearWarning);
+    persist({ ...state, ...patch }, clearWarning ? () => {
+      if (state.warning) publish({ warning: null });
+    } : undefined);
     publish(patch);
   };
   const indexOf = (key: string) => state.cards.findIndex(card => selectionKey(card) === key);
@@ -217,11 +229,16 @@ export function createPreferences(
       if (state.ready && !state.welcomeDismissed) commit({ welcomeDismissed: true });
     },
     canResetOnboarding,
-    /** Replays onboarding for a loaded mock-plan session with writable preferences. */
-    resetOnboarding(): boolean {
+    /** Restores first-launch preferences after the isolated mock snapshot is saved. */
+    async resetOnboarding(): Promise<boolean> {
       if (!canResetOnboarding()) return false;
-      commit({ welcomeDismissed: false, firstSaveCompleted: false });
-      return true;
+      // Write an explicit empty snapshot so an earlier legacy snapshot cannot be reimported.
+      const reset: Partial<State> = { ...firstRun, mockPlan: initialPlan, warning: null };
+      return persist({ ...state, ...reset }, () => {
+        resetGeneration += 1;
+        undoChoice = null;
+        publish(reset);
+      }, 'Could not restart onboarding. Try again.');
     },
     /** Saves a reviewed platform and reserves the one-time Free offer in the same snapshot. */
     save(selection: Selection): Save {

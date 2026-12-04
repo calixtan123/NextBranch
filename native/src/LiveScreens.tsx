@@ -209,7 +209,7 @@ function useHomeReorder(cards: readonly Card[], navigation: Screen<'Home'>['navi
 /** Shows the ordered saved platform boards and Home actions. */
 export function HomeScreen({ navigation }: Screen<'Home'>) {
   const { stations, catalogue, preferences, discovery } = useRuntime();
-  const { cards, mode, removal, mockPlan, ready, welcomeDismissed } = usePreferences();
+  const { cards, mode, removal, mockPlan, ready, warning, welcomeDismissed } = usePreferences();
   const cardLimit = savedCardLimit(mockPlan);
   const colors = usePalette();
   const reorder = useHomeReorder(cards, navigation, preferences);
@@ -229,6 +229,7 @@ export function HomeScreen({ navigation }: Screen<'Home'>) {
     return <Surface title="NextBranch">
       <View style={{ gap: 14, paddingTop: 16 }}>
         <Label size={32} bold accessibilityRole="header">Welcome aboard.</Label>
+        {warning && <Label tone="warning">{warning}</Label>}
         <Label size={19} tone="dim">See when your next Tube train is due before you leave.</Label>
         <PlatformPreview label="Example departure board" station="Camden Town" platform="Southbound Platform 2"
           style="amber" rows={exampleDepartures} />
