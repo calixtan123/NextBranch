@@ -90,8 +90,8 @@ function decode(raw: string | null, isKnownStation: (id: string) => boolean, can
   const { welcomeDismissed, firstSaveCompleted } = data;
   if ((welcomeDismissed !== undefined && typeof welcomeDismissed !== 'boolean') ||
       (firstSaveCompleted !== undefined && typeof firstSaveCompleted !== 'boolean')) corrupt = true;
-  // An existing inventory or a legacy snapshot is evidence that this device has already used the app.
-  const onboarding = !corrupt && !cards.length && !paused.length &&
+  // Only the isolated mock snapshot can explicitly replay onboarding with an existing inventory.
+  const onboarding = !corrupt && (fromMock || (!cards.length && !paused.length)) &&
     typeof welcomeDismissed === 'boolean' && firstSaveCompleted === false
     ? { welcomeDismissed, firstSaveCompleted } : completedOnboarding;
   return { kind: corrupt ? 'corrupt' : 'valid', preferences: {
@@ -196,8 +196,10 @@ export function createPreferences(
           warning: 'Platform preferences were saved by a newer app version. ' + persistenceWarning });
         return;
       }
+      const fromMockSnapshot = mockPlans && raw !== null && !fromLegacy;
+      const bypassOnboarding = decoded.kind === 'corrupt' || (seeded && !fromMockSnapshot);
       const recovered = { ...defaults, ...decoded.preferences, ready: true,
-        ...(seeded || decoded.kind === 'corrupt' ? completedOnboarding : {}),
+        ...(bypassOnboarding ? completedOnboarding : {}),
         warning: decoded.kind === 'corrupt' ? resetWarning : null };
       if (decoded.kind === 'corrupt' || fromLegacy) commit(recovered, false);
       else publish(recovered);
@@ -206,6 +208,12 @@ export function createPreferences(
     /** Leaves the Welcome screen without consuming the first successful save. */
     dismissWelcome() {
       if (state.ready && !state.welcomeDismissed) commit({ welcomeDismissed: true });
+    },
+    /** Replays onboarding for a loaded mock-plan session with writable preferences. */
+    resetOnboarding(): boolean {
+      if (!state.ready || !mockPlans || !writable) return false;
+      commit({ welcomeDismissed: false, firstSaveCompleted: false });
+      return true;
     },
     /** Saves a reviewed platform and reserves the one-time Free offer in the same snapshot. */
     save(selection: Selection): Save {

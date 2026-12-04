@@ -9,7 +9,7 @@ import { createCatalogue } from '../src/catalogue';
 import { createPreferences, selectionKey, type Selection } from '../src/preferences';
 import type { Screen } from '../src/navigation';
 import { DeparturesScreen, HomeScreen, ReviewCard } from '../src/LiveScreens';
-import { PlansScreen } from '../src/ManageScreens';
+import { PlansScreen, SettingsScreen } from '../src/ManageScreens';
 import { FirstSaveOfferScreen, MockPurchase, PlanComparison, WidgetSetup, WidgetSetupScreen } from '../src/OnboardingOffer';
 import { PlatformBoard, PlatformPreview } from '../src/PlatformBoard';
 import { Result } from '../src/theme';
@@ -53,7 +53,7 @@ vi.mock('react', async importOriginal => ({
   },
 }));
 vi.mock('react-native', () => ({
-  View: 'View', Pressable: 'Pressable', ScrollView: 'ScrollView', Text: 'Text',
+  View: 'View', Pressable: 'Pressable', ScrollView: 'ScrollView', Text: 'Text', Switch: 'Switch',
   StyleSheet: { create: (styles: unknown) => styles }, useWindowDimensions: () => ({ fontScale: 1 }),
   AccessibilityInfo: { announceForAccessibility: hooks.announce },
   AppState: { currentState: 'active', addEventListener: hooks.appState },
@@ -684,6 +684,42 @@ it('waits for hydration, then lets a new user skip to usable Home or open guided
   screen().find(node => node.props.children === 'Find my Tube station')!.props.onPress();
   expect(navigation.navigate).toHaveBeenLastCalledWith('Search', { guided: true });
   expect(fresh.get().welcomeDismissed).toBe(true);
+});
+
+it('shows Reset onboarding only in loaded mock Settings and returns to Home welcome', async () => {
+  const selection: Selection = { stationId: '940GZZLUCTN', platform: 'A', direction: 'Southbound' };
+  const catalogue = createCatalogue({ version: 1, platforms: [selection] });
+  const storage = { getItem: async () => null, setItem: async () => undefined };
+  const preferences = createPreferences(storage, catalogue, undefined, undefined, [], undefined, undefined, { mockPlans: true });
+  const standard = createPreferences(storage, catalogue);
+  await standard.load();
+  const bind = (owner: typeof preferences) => {
+    hooks.runtime.mockReturnValue({ catalogue, preferences: owner,
+      stations: { get: () => ({}), isOnline: () => true, isRateLimited: () => false } });
+    hooks.preferences.mockImplementation(owner.get);
+  };
+  const navigation = { ...navigationForHome(), goBack: vi.fn(), popToTop: vi.fn() };
+  const settings = () => screenElements(SettingsScreen({ navigation } as unknown as Screen<'Settings'>));
+  const resetRow = () => settings().find(node => node.type === Result && node.props.title === 'Reset onboarding');
+  const home = () => screenElements(renderHome(navigation.navigate, navigation));
+
+  bind(standard);
+  expect(resetRow()).toBeUndefined();
+  bind(preferences);
+  expect(resetRow()).toBeUndefined();
+  await preferences.load();
+  preferences.save(selection);
+  expect(home().some(node => node.props.children === 'Welcome aboard.')).toBe(false);
+  settings().find(node => node.type === Result && node.props.title === 'Plans')!.props.onPress();
+  expect(navigation.navigate).toHaveBeenCalledWith('Plans');
+
+  const reset = resetRow();
+  expect(reset).toBeDefined();
+  reset!.props.onPress();
+
+  expect(navigation.popToTop).toHaveBeenCalledOnce();
+  expect(home().some(node => node.props.children === 'Welcome aboard.')).toBe(true);
+  expect(preferences.get().cards).toEqual([selection]);
 });
 
 it('opens the first-save sheet once above the saved departure board, including with unavailable predictions', async () => {

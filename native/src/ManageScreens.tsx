@@ -232,6 +232,9 @@ export function SettingsScreen({ navigation }: Screen<'Settings'>) {
     <Result title="Appearance" detail="Card display styles" onPress={() => navigation.navigate('Appearance')} />
     <Result title="Manage cards" detail="Customise, reorder or remove platforms" onPress={() => navigation.navigate('Manage')} />
     {mockPlan && <Result title="Plans" detail="TestFlight Free and Pro" onPress={() => navigation.navigate('Plans')} />}
+    {ready && mockPlan && <Result title="Reset onboarding" detail="Return to the welcome screen" onPress={() => {
+      if (preferences.resetOnboarding()) navigation.popToTop();
+    }} />}
     <Result title="About and privacy" detail="Beta feedback, data use and coverage" onPress={() => navigation.navigate('About')} />
   </Surface>;
 }
