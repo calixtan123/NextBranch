@@ -9,13 +9,14 @@ import { createCatalogue } from '../src/catalogue';
 import { createPreferences, selectionKey, type Selection } from '../src/preferences';
 import type { Screen } from '../src/navigation';
 import { DeparturesScreen, HomeScreen, ReviewCard } from '../src/LiveScreens';
-import { PlansScreen, SettingsScreen } from '../src/ManageScreens';
+import { ManageScreen, PlansScreen, SettingsScreen } from '../src/ManageScreens';
 import { FirstSaveOfferScreen, MockPurchase, PlanComparison, WidgetSetup, WidgetSetupScreen } from '../src/OnboardingOffer';
 import { PlatformBoard, PlatformPreview } from '../src/PlatformBoard';
 import { Result } from '../src/theme';
 
 const hooks = vi.hoisted(() => ({
   motion: null as boolean | null,
+  alert: vi.fn<(_title: string, _message?: string, _actions?: { text: string; onPress?: () => void }[]) => void>(),
   runtime: vi.fn(), preferences: vi.fn(), refresh: vi.fn(), announce: vi.fn(),
   appState: vi.fn<(_event: string, _listener: (state: string) => void) => { remove: () => void }>(() => ({ remove: () => {} })), slots: new Map<string, any[]>(), cursor: 0, scope: '',
   effects: [] as (() => void)[],
@@ -26,11 +27,12 @@ vi.mock('react', async importOriginal => ({
   useContext: (context: { displayName?: string }) => context.displayName === 'ReducedMotion'
     ? hooks.motion
     : ({ selected: 'blue', surface: 'white', border: 'gray' }),
+  useEffect: () => {},
   useRef: (initial: unknown) => slot(() => ({ current: initial })),
   useState: (initial: unknown) => {
     const slots = hooks.slots.get(hooks.scope)!;
     const index = hooks.cursor;
-    const value = slot(() => initial);
+    const value = slot(() => typeof initial === 'function' ? initial() : initial);
     return [value, (next: unknown) => { slots[index] = next; }];
   },
   useMemo: (factory: () => unknown, deps: unknown[]) => {
@@ -55,7 +57,7 @@ vi.mock('react', async importOriginal => ({
 vi.mock('react-native', () => ({
   View: 'View', Pressable: 'Pressable', ScrollView: 'ScrollView', Text: 'Text', Switch: 'Switch',
   StyleSheet: { create: (styles: unknown) => styles }, useWindowDimensions: () => ({ fontScale: 1 }),
-  AccessibilityInfo: { announceForAccessibility: hooks.announce },
+  AccessibilityInfo: { announceForAccessibility: hooks.announce }, Alert: { alert: hooks.alert },
   AppState: { currentState: 'active', addEventListener: hooks.appState },
 }));
 vi.mock('react-native-svg', () => ({
@@ -219,6 +221,7 @@ afterEach(() => {
   hooks.cleanups.clear();
   hooks.appState.mockClear();
   hooks.slots.clear();
+  hooks.alert.mockClear();
   hooks.announce.mockClear();
   hooks.motion = null;
   vi.useRealTimers();
@@ -521,6 +524,53 @@ it('routes a third Free save to Plans with replacement and saves it after trying
   });
 });
 
+it('waits for confirmed replacement before opening the Free offer above the saved departure board', async () => {
+  const first: Selection = { stationId: '940GZZLUCTN', platform: 'A', direction: 'Southbound' };
+  const second = { ...first, platform: 'B' };
+  const selection = { ...first, platform: 'C' };
+  const catalogue = createCatalogue({ version: 1, platforms: [first, second, selection] });
+  const preferences = createPreferences({ getItem: async () => null, setItem: async () => undefined },
+    catalogue, undefined, undefined, [], undefined, undefined, { mockPlans: true });
+  await preferences.load();
+  preferences.save(first);
+  preferences.save(second);
+  preferences.resetOnboarding();
+  preferences.dismissWelcome();
+  hooks.runtime.mockReturnValue({ catalogue, preferences,
+    stations: { get: () => ({}), isOnline: () => true, isRateLimited: () => false } });
+  hooks.preferences.mockImplementation(preferences.get);
+  const home = { key: 'current-home', name: 'Home' };
+  const departures = { key: 'current-board', name: 'Departures', params: { selection } };
+  const navigation = {
+    goBack: vi.fn(), navigate: vi.fn(), popToTop: vi.fn(), reset: vi.fn(),
+    getState: () => ({ routes: [home, departures, { name: 'Plans' }, { name: 'Manage' }] }),
+  };
+  const board = () => DeparturesScreen({ navigation, route: departures } as unknown as Screen<'Departures'>);
+  saveAction(board())!();
+  expect(navigation.navigate).toHaveBeenCalledWith('Plans', { pendingSave: selection });
+  const plans = render('plans', () => PlansScreen({ navigation, route: { params: { pendingSave: selection } } } as unknown as Screen<'Plans'>));
+  screenElements(plans).find(node => node.props.children === 'Replace a saved platform')!.props.onPress();
+  expect(navigation.navigate).toHaveBeenLastCalledWith('Manage', { replacement: selection });
+  const manage = render('replace', () => ManageScreen({ navigation, route: { params: { replacement: selection } } } as unknown as Screen<'Manage'>));
+  const chooseSlot = screenElements(manage).find(node => node.type === Result)!.props.onPress;
+
+  chooseSlot();
+  const cancel = hooks.alert.mock.lastCall?.[2]?.find(action => action.text === 'Cancel');
+  expect(cancel).toBeDefined();
+  cancel?.onPress?.();
+  expect(preferences.get()).toMatchObject({ cards: [first, second], firstSaveCompleted: false });
+  expect(navigation.reset).not.toHaveBeenCalled();
+
+  chooseSlot();
+  hooks.alert.mock.lastCall?.[2]?.find(action => action.text === 'Replace')?.onPress?.();
+  expect(preferences.get()).toMatchObject({ cards: [selection, second], firstSaveCompleted: true });
+  expect(navigation.reset).toHaveBeenCalledExactlyOnceWith({
+    index: 2, routes: [home, departures, { name: 'FirstSaveOffer', params: { selection } }],
+  });
+  expect(navigation.popToTop).not.toHaveBeenCalled();
+  expect(screenElements(board()).some(node => node.props.children === 'Platform saved')).toBe(true);
+});
+
 it('opens widget setup as a child of Plans when upgrading in Settings', async () => {
   const catalogue = createCatalogue({ version: 1, platforms: [] });
   const preferences = createPreferences({ getItem: async () => null, setItem: async () => undefined },
@@ -720,6 +770,27 @@ it('shows Reset onboarding only in loaded mock Settings and returns to Home welc
   expect(navigation.popToTop).toHaveBeenCalledOnce();
   expect(home().some(node => node.props.children === 'Welcome aboard.')).toBe(true);
   expect(preferences.get().cards).toEqual([selection]);
+});
+
+it.each([
+  ['newer schema', async (): Promise<string> => '{"version":7}', 'newer app version'],
+  ['unreadable storage', async (): Promise<never> => { throw new Error('denied'); }, 'Could not read platform preferences'],
+] as const)('hides Reset onboarding in Settings with %s and preserves the warning', async (_label, getItem, warning) => {
+  const catalogue = createCatalogue({ version: 1, platforms: [] });
+  const storage = { getItem, setItem: vi.fn(async () => undefined) };
+  const preferences = createPreferences(storage, catalogue, undefined, undefined, [], undefined, undefined, { mockPlans: true });
+  await preferences.load();
+  hooks.runtime.mockReturnValue({ catalogue, preferences });
+  hooks.preferences.mockImplementation(preferences.get);
+  const navigation = { goBack: vi.fn(), navigate: vi.fn(), popToTop: vi.fn() };
+
+  const settings = screenElements(SettingsScreen({ navigation } as unknown as Screen<'Settings'>));
+  expect(settings.some(node => node.type === Result && node.props.title === 'Reset onboarding')).toBe(false);
+  expect(settings.some(node => node.type === Result && node.props.title === 'Plans')).toBe(true);
+  expect(preferences.resetOnboarding()).toBe(false);
+  expect(preferences.get().warning).toContain(warning);
+  await preferences.flush();
+  expect(storage.setItem).not.toHaveBeenCalled();
 });
 
 it('opens the first-save sheet once above the saved departure board, including with unavailable predictions', async () => {

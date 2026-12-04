@@ -10,7 +10,8 @@ vi.mock('react-native', () => ({
   Linking: { openURL: boundary.openURL }, Alert: { alert: boundary.alert },
 }));
 vi.mock('../src/screen-context', () => ({
-  Surface: 'Surface', useRuntime: () => ({ preferences: {} }), usePreferences: () => ({ ready: true }),
+  Surface: 'Surface', useRuntime: () => ({ preferences: { canResetOnboarding: () => false } }),
+  usePreferences: () => ({ ready: true }),
 }));
 vi.mock('../src/PlatformBoard', () => ({ platformName: vi.fn() }));
 vi.mock('../src/theme', () => ({

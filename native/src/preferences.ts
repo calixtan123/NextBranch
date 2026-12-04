@@ -27,7 +27,8 @@ type State = {
   removal: Undo | null;
 };
 type Storage = { getItem(key: string): Promise<string | null>; setItem(key: string, value: string): Promise<void> };
-type Save = 'saved' | 'saved-with-offer' | 'duplicate' | 'full' | 'invalid';
+type SuccessfulSave = 'saved' | 'saved-with-offer';
+type Save = SuccessfulSave | 'duplicate' | 'full' | 'invalid';
 type UndoResult = 'restored' | 'full' | 'expired' | 'invalid';
 const style = (value: unknown): Style | undefined => value === 'amber' || value === 'modern' ? value : undefined;
 const persistenceWarning = 'Changes may only be available for this session.';
@@ -164,6 +165,12 @@ export function createPreferences(
   const pausedIndexOf = (key: string) => state.pausedCards.findIndex(card => selectionKey(card) === key);
   const contains = (key: string) => indexOf(key) >= 0 || pausedIndexOf(key) >= 0;
   const canSave = (selection: Selection) => state.ready && catalogue.has(selection);
+  const canResetOnboarding = () => state.ready && mockPlans && writable;
+  const commitSavedCards = (cards: readonly Card[]): SuccessfulSave => {
+    const showOffer = state.mockPlan === 'free' && !state.firstSaveCompleted;
+    commit({ cards, ...completedOnboarding });
+    return showOffer ? 'saved-with-offer' : 'saved';
+  };
   return {
     get: () => state,
     subscribe(listener: () => void) {
@@ -209,9 +216,10 @@ export function createPreferences(
     dismissWelcome() {
       if (state.ready && !state.welcomeDismissed) commit({ welcomeDismissed: true });
     },
+    canResetOnboarding,
     /** Replays onboarding for a loaded mock-plan session with writable preferences. */
     resetOnboarding(): boolean {
-      if (!state.ready || !mockPlans || !writable) return false;
+      if (!canResetOnboarding()) return false;
       commit({ welcomeDismissed: false, firstSaveCompleted: false });
       return true;
     },
@@ -220,17 +228,15 @@ export function createPreferences(
       if (!canSave(selection)) return 'invalid';
       if (contains(selectionKey(selection))) return 'duplicate';
       if (state.cards.length >= savedCardLimit(state.mockPlan)) return 'full';
-      const showOffer = state.mockPlan === 'free' && !state.firstSaveCompleted;
-      commit({ cards: [...state.cards, { ...selection }], ...completedOnboarding });
-      return showOffer ? 'saved-with-offer' : 'saved';
+      return commitSavedCards([...state.cards, { ...selection }]);
     },
-    replace(oldKey: string, selection: Selection): boolean {
+    /** Saves a new platform in the confirmed active slot. */
+    replace(oldKey: string, selection: Selection): SuccessfulSave | false {
       const index = indexOf(oldKey);
       if (!canSave(selection) || state.cards.length !== savedCardLimit(state.mockPlan) || index < 0 || contains(selectionKey(selection))) return false;
       const cards = [...state.cards];
       cards[index] = { ...selection };
-      commit({ cards });
-      return true;
+      return commitSavedCards(cards);
     },
     setMockPlan(mockPlan: MockPlan) {
       if (!state.ready || !state.mockPlan || state.mockPlan === mockPlan) return;

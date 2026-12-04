@@ -104,8 +104,22 @@ export function ManageScreen({ navigation, route }: Screen<'Manage'>) {
       { text: 'Cancel', style: 'cancel' },
       { text: 'Replace', style: 'destructive', onPress: () => {
         const key = selectionKey(card);
-        const success = undoing ? Boolean(undoIntent && preferences.undo(key, undoIntent) === 'restored') : preferences.replace(key, replacement);
-        if (success) navigation.popToTop();
+        const result = undoing ? Boolean(undoIntent && preferences.undo(key, undoIntent) === 'restored')
+          : preferences.replace(key, replacement);
+        if (result === 'saved-with-offer') {
+          AccessibilityInfo.announceForAccessibility('Platform saved');
+          const { routes } = navigation.getState();
+          const home = routes.find(entry => entry.name === 'Home');
+          const savedKey = selectionKey(replacement);
+          const board = routes.find(entry => entry.name === 'Departures' && entry.params &&
+            'selection' in entry.params && selectionKey(entry.params.selection) === savedKey);
+          // Remove the replacement flow so every sheet exit returns to the saved board.
+          navigation.reset({ index: 2, routes: [
+            { name: 'Home', key: home?.key },
+            { name: 'Departures', key: board?.key, params: { selection: replacement } },
+            { name: 'FirstSaveOffer', params: { selection: replacement } },
+          ] });
+        } else if (result) navigation.popToTop();
         else Alert.alert('The saved platforms changed', 'Return to the platform board or manage your current selections.');
       } },
     ]);
@@ -232,7 +246,7 @@ export function SettingsScreen({ navigation }: Screen<'Settings'>) {
     <Result title="Appearance" detail="Card display styles" onPress={() => navigation.navigate('Appearance')} />
     <Result title="Manage cards" detail="Customise, reorder or remove platforms" onPress={() => navigation.navigate('Manage')} />
     {mockPlan && <Result title="Plans" detail="TestFlight Free and Pro" onPress={() => navigation.navigate('Plans')} />}
-    {ready && mockPlan && <Result title="Reset onboarding" detail="Return to the welcome screen" onPress={() => {
+    {preferences.canResetOnboarding() && <Result title="Reset onboarding" detail="Return to the welcome screen" onPress={() => {
       if (preferences.resetOnboarding()) navigation.popToTop();
     }} />}
     <Result title="About and privacy" detail="Beta feedback, data use and coverage" onPress={() => navigation.navigate('About')} />

@@ -24,7 +24,7 @@ it('atomically rejects duplicate and unreviewed saves and replaces only the conf
   expect(owner.save(c)).toBe('saved');
   expect(owner.save(d)).toBe('full');
   expect(owner.save(selection(camden, '99'))).toBe('invalid');
-  expect(owner.replace(selectionKey(b), d)).toBe(true);
+  expect(owner.replace(selectionKey(b), d)).toBe('saved');
   expect(owner.replace(selectionKey(b), b)).toBe(false);
   expect(keys(owner.get().cards)).toEqual(keys([a, d, c]));
 });
@@ -401,7 +401,7 @@ it('enforces active replacement and undo limits while leaving the paused collect
   expect(owner.save(mockCatalogueCards[4])).toBe('full');
   expect(owner.replace(selectionKey(c), mockCatalogueCards[4])).toBe(false);
   expect(owner.replace(selectionKey(a), c)).toBe(false);
-  expect(owner.replace(selectionKey(a), mockCatalogueCards[4])).toBe(true);
+  expect(owner.replace(selectionKey(a), mockCatalogueCards[4])).toBe('saved');
   owner.remove(selectionKey(b));
   expect(owner.save(mockCatalogueCards[5])).toBe('saved');
   expect(owner.undo()).toBe('full');
@@ -483,6 +483,33 @@ it('replays the first Free save after a persisted reset with existing saved and 
   expect(skipped.save(d)).toBe('duplicate');
   skipped.remove(selectionKey(d));
   expect(skipped.save(b)).toBe('saved');
+});
+
+it('reserves the rearmed Free offer once for a confirmed replacement at capacity', async () => {
+  const storage = localStorage();
+  const owner = mockOwner(storage);
+  await owner.load();
+  owner.setMockPlan('pro');
+  for (const card of [a, b, c]) owner.save(card);
+  owner.setMockPlan('free');
+  owner.resetOnboarding();
+  owner.dismissWelcome();
+  owner.remove(selectionKey(a));
+  expect(owner.undo()).toBe('restored');
+  expect(owner.activatePaused(selectionKey(c), selectionKey(a))).toBe(true);
+
+  expect(owner.replace(selectionKey(a), d)).toBe(false);
+  expect(owner.replace(selectionKey(c), selection(camden, '99'))).toBe(false);
+  expect(owner.replace(selectionKey(c), a)).toBe(false);
+  expect(owner.save(d)).toBe('full');
+  expect(owner.get()).toMatchObject({ cards: [c, b], pausedCards: [a], firstSaveCompleted: false });
+
+  expect(owner.replace(selectionKey(c), d)).toBe('saved-with-offer');
+  await owner.flush();
+  const resumed = mockOwner(storage);
+  await resumed.load();
+  expect(resumed.get()).toMatchObject({ cards: [d, b], pausedCards: [a], firstSaveCompleted: true });
+  expect(resumed.replace(selectionKey(d), c)).toBe('saved');
 });
 
 it('preserves Pro, appearance, recents and the current undo when resetting onboarding', async () => {
