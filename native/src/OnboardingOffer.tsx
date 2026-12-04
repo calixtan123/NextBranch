@@ -9,6 +9,7 @@ import { PlatformPreview, platformName } from './PlatformBoard';
 import { effectiveStyle, savedCardLimit } from './preferences';
 import { Surface, TextAction, useBoardTime, usePreferences, useRuntime } from './screen-context';
 import { Action, Label, Result, ui, usePalette } from './theme';
+import { WidgetSetupAnimation, type WidgetSetupNavigation } from './WidgetSetupAnimation';
 
 const benefits = [
   ['In-app departures', 'Included', 'Included'],
@@ -65,14 +66,15 @@ export function MockPurchase({ onActivate, onContinueFree }: { onActivate: () =>
 }
 
 /** Offers skippable, on-device instructions for adding the real Home Screen widget. */
-export function WidgetSetup({ onDone }: { onDone: () => void }) {
+export function WidgetSetup({ navigation, onDone }: { navigation: WidgetSetupNavigation; onDone: () => void }) {
   const [showSteps, setShowSteps] = useState(false);
   return <View style={{ gap: 12 }}>
     {showSteps ? <>
       <Label size={25} bold accessibilityRole="header">Add the Saved Platforms widget</Label>
+      <WidgetSetupAnimation navigation={navigation} testID="widget-setup-lesson" />
       <Label>1. On your iPhone Home Screen, touch and hold an empty area until the apps jiggle.</Label>
-      <Label>2. Tap Edit, then Add Widget. Search for NextBranch.</Label>
-      <Label>3. Choose the medium or large Saved Platforms widget, then tap Add Widget.</Label>
+      <Label>2. Tap Edit, then Add Widget. Search for NextBranch and select Saved Platforms.</Label>
+      <Label>3. Swipe to the medium or large size, then tap Add Widget.</Label>
       <Action primary onPress={onDone}>Done</Action>
     </> : <>
       <Label tone="success" bold>Pro is active</Label>
@@ -87,7 +89,7 @@ export function WidgetSetup({ onDone }: { onDone: () => void }) {
 /** Opens optional widget setup as a stack screen with one consistent back destination. */
 export function WidgetSetupScreen({ navigation }: Screen<'WidgetSetup'>) {
   return <Surface title="Widget setup" onBack={navigation.goBack}>
-    <WidgetSetup onDone={navigation.goBack} />
+    <WidgetSetup navigation={navigation} onDone={navigation.goBack} />
   </Surface>;
 }
 
@@ -123,7 +125,7 @@ export function FirstSaveOfferScreen({ navigation, route }: Screen<'FirstSaveOff
     </View>
     <View style={[ui.body, { gap: 12, width: '100%', maxWidth: 600, alignSelf: 'center' }]}>
       {warning && <Label tone="warning">{warning}</Label>}
-      {mockPlan === 'pro' ? <WidgetSetup onDone={navigation.goBack} /> : <>
+      {mockPlan === 'pro' ? <WidgetSetup navigation={navigation} onDone={navigation.goBack} /> : <>
         <Label tone="success" bold>Platform saved</Label>
         <Label size={25} bold accessibilityRole="header">Your next train on your Home Screen</Label>
         <PlatformPreview label="Widget preview" station={stationName} platform={platformName(selection)}

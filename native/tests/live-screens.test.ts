@@ -15,6 +15,7 @@ import { PlatformBoard, PlatformPreview } from '../src/PlatformBoard';
 import { Result } from '../src/theme';
 
 const hooks = vi.hoisted(() => ({
+  motion: null as boolean | null,
   runtime: vi.fn(), preferences: vi.fn(), refresh: vi.fn(), announce: vi.fn(),
   appState: vi.fn<(_event: string, _listener: (state: string) => void) => { remove: () => void }>(() => ({ remove: () => {} })), slots: new Map<string, any[]>(), cursor: 0, scope: '',
   effects: [] as (() => void)[],
@@ -22,7 +23,9 @@ const hooks = vi.hoisted(() => ({
 }));
 vi.mock('react', async importOriginal => ({
   ...await importOriginal<typeof import('react')>(),
-  useContext: () => ({ selected: 'blue', surface: 'white', border: 'gray' }),
+  useContext: (context: { displayName?: string }) => context.displayName === 'ReducedMotion'
+    ? hooks.motion
+    : ({ selected: 'blue', surface: 'white', border: 'gray' }),
   useRef: (initial: unknown) => slot(() => ({ current: initial })),
   useState: (initial: unknown) => {
     const slots = hooks.slots.get(hooks.scope)!;
@@ -217,6 +220,8 @@ afterEach(() => {
   hooks.appState.mockClear();
   hooks.slots.clear();
   hooks.announce.mockClear();
+  hooks.motion = null;
+  vi.useRealTimers();
 });
 
 const readOnlyPreferences = () => ({ get: () => hooks.preferences(), subscribe: () => () => {} });
@@ -541,6 +546,96 @@ it('uses the stack back action for both explicit widget setup exits', () => {
   const content = screenElements(screen).find(node => node.type === WidgetSetup)!;
   expect(screen.props.onBack).toBe(navigation.goBack);
   expect(content.props.onDone).toBe(navigation.goBack);
+});
+
+/** Opens the real setup flow and renders its lesson using the shallow hook boundary. */
+function openWidgetLesson() {
+  const onDone = vi.fn();
+  const navigationEvents = new Map<string, () => void>();
+  const navigation = {
+    isFocused: () => true,
+    addListener: (event: string, listener: () => void) => {
+      navigationEvents.set(event, listener);
+      return () => navigationEvents.delete(event);
+    },
+  };
+  const setup = () => screenElements(render('widget-setup', () => WidgetSetup({ navigation, onDone })));
+  expect(setup().some(node => node.props.children === 'Later')).toBe(true);
+  setup().find(node => node.props.children === 'Set up the widget')!.props.onPress();
+
+  const steps = setup();
+  const lesson = steps.find(node => node.props.testID === 'widget-setup-lesson');
+  if (!lesson) throw new Error('Expected the walkthrough after choosing widget setup.');
+  const Lesson = lesson.type as (props: Record<string, unknown>) => ReactNode;
+  return {
+    done: steps.find(node => node.props.children === 'Done')!.props.onPress as () => void,
+    onDone,
+    navigationEvents,
+    lesson: () => {
+      render('widget-lesson', () => Lesson(lesson.props));
+      return screenElements(render('widget-lesson', () => Lesson(lesson.props)));
+    },
+  };
+}
+
+it('plays once, restarts on replay and leaves Done available during playback', () => {
+  vi.useFakeTimers();
+  hooks.motion = false;
+  const { lesson, done, onDone } = openWidgetLesson();
+  const shows = (label: string) => lesson().some(node => node.props.children === label);
+  expect(shows('Touch and hold')).toBe(true);
+
+  vi.runAllTimers();
+  expect(shows('Home Screen preview')).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+
+  const replay = () => lesson().find(node => node.props.children === 'Replay animation')!.props.onPress();
+  replay();
+  expect(shows('Touch and hold')).toBe(true);
+  vi.advanceTimersToNextTimer();
+  expect(shows('Touch and hold')).toBe(false);
+  replay();
+
+  expect(shows('Touch and hold')).toBe(true);
+  expect(vi.getTimerCount()).toBe(1);
+  done();
+  expect(onDone).toHaveBeenCalledOnce();
+});
+
+it('keeps the walkthrough static while motion is unknown or reduced and cancels on change', () => {
+  vi.useFakeTimers();
+  const { lesson } = openWidgetLesson();
+  const shows = (label: string) => lesson().some(node => node.props.children === label);
+  expect(shows('Home Screen preview')).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+
+  hooks.motion = false;
+  expect(shows('Touch and hold')).toBe(true);
+  expect(vi.getTimerCount()).toBe(1);
+
+  hooks.motion = true;
+  expect(shows('Home Screen preview')).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(shows('Replay animation')).toBe(false);
+});
+
+it.each(['blur', 'background'] as const)('cancels walkthrough playback on %s and waits for a replay', interruption => {
+  vi.useFakeTimers();
+  hooks.motion = false;
+  const { lesson, navigationEvents } = openWidgetLesson();
+  const shows = (label: string) => lesson().some(node => node.props.children === label);
+  expect(shows('Touch and hold')).toBe(true);
+
+  if (interruption === 'blur') navigationEvents.get('blur')!();
+  else hooks.appState.mock.calls.at(-1)![1]('background');
+  expect(shows('Home Screen preview')).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+
+  if (interruption === 'blur') navigationEvents.get('focus')!();
+  else hooks.appState.mock.calls.at(-1)![1]('active');
+  expect(shows('Home Screen preview')).toBe(true);
+  expect(shows('Replay animation')).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it('shows a single Free sample ad and applies the current limit to Home', () => {
