@@ -15,6 +15,8 @@ export function savedCardLimit(plan?: MockPlan): number {
 type Undo = { card: Card; index: number; expiresAt: number };
 type State = {
   ready: boolean;
+  welcomeDismissed: boolean;
+  firstSaveCompleted: boolean;
   interfaceTheme?: InterfaceTheme;
   cards: readonly Card[];
   pausedCards: readonly Card[];
@@ -25,10 +27,16 @@ type State = {
   removal: Undo | null;
 };
 type Storage = { getItem(key: string): Promise<string | null>; setItem(key: string, value: string): Promise<void> };
-type Save = 'saved' | 'duplicate' | 'full' | 'invalid';
+type SuccessfulSave = 'saved' | 'saved-with-offer';
+type Save = SuccessfulSave | 'duplicate' | 'full' | 'invalid';
 type UndoResult = 'restored' | 'full' | 'expired' | 'invalid';
 const style = (value: unknown): Style | undefined => value === 'amber' || value === 'modern' ? value : undefined;
 const persistenceWarning = 'Changes may only be available for this session.';
+const completedOnboarding = { welcomeDismissed: true, firstSaveCompleted: true };
+const firstRun = {
+  cards: [], pausedCards: [], mode: 'amber', recent: [], interfaceTheme: undefined,
+  removal: null, welcomeDismissed: false, firstSaveCompleted: false,
+} satisfies Partial<State>;
 
 type Decoded = { kind: 'valid' | 'corrupt'; preferences: Partial<State> } | { kind: 'future' };
 const resetWarning = 'Some saved platform preferences were corrupt and have been reset. Valid preferences were kept.';
@@ -84,8 +92,15 @@ function decode(raw: string | null, isKnownStation: (id: string) => boolean, can
   const recent = [...new Set(validRecentIds.map(canonicalStationId))].slice(0, 2);
   const interfaceTheme = data.interfaceTheme === 'light' || data.interfaceTheme === 'dark' ? data.interfaceTheme : undefined;
   if (data.interfaceTheme !== undefined && interfaceTheme === undefined) corrupt = true;
+  const { welcomeDismissed, firstSaveCompleted } = data;
+  if ((welcomeDismissed !== undefined && typeof welcomeDismissed !== 'boolean') ||
+      (firstSaveCompleted !== undefined && typeof firstSaveCompleted !== 'boolean')) corrupt = true;
+  // Older mock snapshots may have replayed onboarding while keeping their inventory.
+  const onboarding = !corrupt && (fromMock || (!cards.length && !paused.length)) &&
+    typeof welcomeDismissed === 'boolean' && firstSaveCompleted === false
+    ? { welcomeDismissed, firstSaveCompleted } : completedOnboarding;
   return { kind: corrupt ? 'corrupt' : 'valid', preferences: {
-    ...splitCards(cards, mockPlan, paused), mockPlan,
+    ...splitCards(cards, mockPlan, paused), ...onboarding, mockPlan,
     mode: style(data.mode) ?? (data.mode === 'custom' ? 'custom' : 'amber'), recent, interfaceTheme,
   } };
 }
@@ -116,10 +131,12 @@ export function createPreferences(
   const storageKey = mockPlans ? legacyStorageKey + '.testflight-plans' : legacyStorageKey;
   const initialPlan = mockPlans ? 'free' : undefined;
   const defaults = mockPlans ? splitCards(initialCards, initialPlan) : { cards: initialCards, pausedCards: [] };
+  const seeded = initialCards.length > 0;
   let state: State = {
-    ready: false, cards: [], pausedCards: [], mockPlan: initialPlan, mode: 'amber', recent: [], warning: null, removal: null,
+    ...firstRun, ready: false, mockPlan: initialPlan, warning: null, ...(seeded ? completedOnboarding : {}),
   };
-  let writeQueue = Promise.resolve();
+  let writeQueue = Promise.resolve(true);
+  let resetGeneration = 0;
   let writable = true;
   let loading: Promise<void> | undefined;
   let undoChoice: Undo | null = null;
@@ -128,30 +145,44 @@ export function createPreferences(
     state = { ...state, ...patch };
     listeners.forEach(listener => listener());
   };
-  const persist = (snapshot: State, clearWarning: boolean) => {
-    if (!writable) return;
-    const { cards, mode, recent, interfaceTheme, mockPlan, pausedCards } = snapshot;
-    const payload = JSON.stringify({ version: 1, cards, mode, recent, interfaceTheme,
+  const persist = (snapshot: State, onSaved?: () => void, failure = 'Could not save platform preferences. ' + persistenceWarning) => {
+    if (!writable) return Promise.resolve(false);
+    const generation = resetGeneration;
+    const { cards, mode, recent, interfaceTheme, mockPlan, pausedCards, welcomeDismissed, firstSaveCompleted } = snapshot;
+    const payload = JSON.stringify({ version: 1, cards, mode, recent, interfaceTheme, welcomeDismissed, firstSaveCompleted,
       ...(mockPlan && { mockPlan, pausedCards }),
     });
     writeQueue = writeQueue.then(async () => {
+      // A confirmed reset supersedes queued writes from the previous session.
+      if (generation !== resetGeneration) return false;
       try {
         await storage.setItem(storageKey, payload);
-        if (clearWarning && state.warning) publish({ warning: null });
       } catch {
-        publish({ warning: 'Could not save platform preferences. ' + persistenceWarning });
+        publish({ warning: failure });
+        return false;
       }
+      onSaved?.();
+      return true;
     });
+    return writeQueue;
   };
   const commit = (patch: Partial<State>, clearWarning = true) => {
     // Enqueue the snapshot before ready subscribers can create a later transaction.
-    persist({ ...state, ...patch }, clearWarning);
+    persist({ ...state, ...patch }, clearWarning ? () => {
+      if (state.warning) publish({ warning: null });
+    } : undefined);
     publish(patch);
   };
   const indexOf = (key: string) => state.cards.findIndex(card => selectionKey(card) === key);
   const pausedIndexOf = (key: string) => state.pausedCards.findIndex(card => selectionKey(card) === key);
   const contains = (key: string) => indexOf(key) >= 0 || pausedIndexOf(key) >= 0;
   const canSave = (selection: Selection) => state.ready && catalogue.has(selection);
+  const canResetOnboarding = () => state.ready && mockPlans && writable;
+  const commitSavedCards = (cards: readonly Card[]): SuccessfulSave => {
+    const showOffer = state.mockPlan === 'free' && !state.firstSaveCompleted;
+    commit({ cards, ...completedOnboarding });
+    return showOffer ? 'saved-with-offer' : 'saved';
+  };
   return {
     get: () => state,
     subscribe(listener: () => void) {
@@ -165,42 +196,64 @@ export function createPreferences(
         raw = await storage.getItem(storageKey);
         if (mockPlans && raw === null) {
           raw = await storage.getItem(legacyStorageKey);
-          fromLegacy = true;
+          fromLegacy = raw !== null;
         }
       } catch {
         writable = false;
-        publish({ ready: true, ...defaults, warning: 'Could not read platform preferences. ' + persistenceWarning });
+        publish({ ready: true, ...defaults, ...completedOnboarding, warning: 'Could not read platform preferences. ' + persistenceWarning });
         return;
       }
       const decoded = decode(raw, isKnownStation, canonicalStationId, catalogue, mockPlans, fromLegacy);
       if (decoded.kind === 'future') {
         if (fromLegacy) {
-          commit({ ready: true, ...defaults, warning: 'Legacy platform preferences were saved by a newer app version.' }, false);
+          commit({ ready: true, ...defaults, ...completedOnboarding,
+            warning: 'Legacy platform preferences were saved by a newer app version.' }, false);
           return;
         }
         writable = false;
-        publish({ ready: true, ...defaults, warning: 'Platform preferences were saved by a newer app version. ' + persistenceWarning });
+        publish({ ready: true, ...defaults, ...completedOnboarding,
+          warning: 'Platform preferences were saved by a newer app version. ' + persistenceWarning });
         return;
       }
-      const recovered = { ...defaults, ...decoded.preferences, ready: true, warning: decoded.kind === 'corrupt' ? resetWarning : null };
+      const fromMockSnapshot = mockPlans && raw !== null && !fromLegacy;
+      const bypassOnboarding = decoded.kind === 'corrupt' || (seeded && !fromMockSnapshot);
+      const recovered = { ...defaults, ...decoded.preferences, ready: true,
+        ...(bypassOnboarding ? completedOnboarding : {}),
+        warning: decoded.kind === 'corrupt' ? resetWarning : null };
       if (decoded.kind === 'corrupt' || fromLegacy) commit(recovered, false);
       else publish(recovered);
     })(),
     flush: () => writeQueue,
+    /** Leaves the Welcome screen without consuming the first successful save. */
+    dismissWelcome() {
+      if (state.ready && !state.welcomeDismissed) commit({ welcomeDismissed: true });
+    },
+    canResetOnboarding,
+    /** Restores first-launch preferences after the isolated mock snapshot is saved. */
+    async resetOnboarding(): Promise<boolean> {
+      if (!canResetOnboarding()) return false;
+      // Write an explicit empty snapshot so an earlier legacy snapshot cannot be reimported.
+      const reset: Partial<State> = { ...firstRun, mockPlan: initialPlan, warning: null };
+      return persist({ ...state, ...reset }, () => {
+        resetGeneration += 1;
+        undoChoice = null;
+        publish(reset);
+      }, 'Could not restart onboarding. Try again.');
+    },
+    /** Saves a reviewed platform and reserves the one-time Free offer in the same snapshot. */
     save(selection: Selection): Save {
       if (!canSave(selection)) return 'invalid';
       if (contains(selectionKey(selection))) return 'duplicate';
       if (state.cards.length >= savedCardLimit(state.mockPlan)) return 'full';
-      commit({ cards: [...state.cards, { ...selection }] });
-      return 'saved';
+      return commitSavedCards([...state.cards, { ...selection }]);
     },
-    replace(oldKey: string, selection: Selection): boolean {
+    /** Saves a new platform in the confirmed active slot. */
+    replace(oldKey: string, selection: Selection): SuccessfulSave | false {
       const index = indexOf(oldKey);
       if (!canSave(selection) || state.cards.length !== savedCardLimit(state.mockPlan) || index < 0 || contains(selectionKey(selection))) return false;
       const cards = [...state.cards];
       cards[index] = { ...selection };
-      commit({ cards });
-      return true;
+      return commitSavedCards(cards);
     },
     setMockPlan(mockPlan: MockPlan) {
       if (!state.ready || !state.mockPlan || state.mockPlan === mockPlan) return;

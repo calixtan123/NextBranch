@@ -2,12 +2,16 @@
 import { responseAge, responseTime } from '../../src/lib/northern/response-time';
 import { branchLabel, normalizeTowards } from '../../src/lib/northern/route';
 import { DEPARTED_GRACE, displayCountdown, remainingSeconds } from '../../src/lib/northern/time';
+import type { AppStation } from '../../src/lib/catalogue';
+import { serviceCapability } from '../../src/lib/catalogue/capability';
 import { lines, type CatalogueService } from '../../src/lib/catalogue/schema';
 import { FRESH_FOR, type createStationOwner } from './station-owner';
 import { glyphs } from './glyphs';
 import type { Snapshot } from './api';
 import type { Selection } from './catalogue';
 import type { Style } from './preferences';
+
+export type PlatformLiveState = ReturnType<ReturnType<typeof createStationOwner>['get']>;
 
 /** Reads only an advertised via clause, preserving names beyond the two Northern aliases. */
 function displayVia(value: string | null | undefined): string {
@@ -161,7 +165,7 @@ export function wrapMatrix(value: string, width: number, scale: number) {
  *     Semantic dot tone and meaningful screen-reader status.
  */
 export function boardStatus(
-  state: ReturnType<ReturnType<typeof createStationOwner>['get']>, now: number, online: boolean,
+  state: PlatformLiveState, now: number, online: boolean,
   relevantFeeds: readonly { lineId: string; stopAreaId: string }[] = [], limited = false,
 ): { tone: 'success' | 'warning' | 'danger' | 'dim'; label: string } {
   if (!online) return { tone: 'danger', label: 'Offline. Predictions may be outdated' };
@@ -186,4 +190,38 @@ export function boardStatus(
       ? 'No recent departures available' : 'No recent departures available for some services' };
   }
   return { tone: 'success', label: 'Live departures up to date' };
+}
+
+/** Projects exact-platform rows and relevant feed coverage for native boards and previews. */
+export function platformBoardData(
+  selection: Selection, station: AppStation | undefined, state: PlatformLiveState,
+  now: number, online: boolean, limited: boolean, limit: 3 | 5,
+) {
+  const matches = station?.platforms.filter(item => selection.physicalPlatformId
+    ? item.platform_id === selection.physicalPlatformId
+    : item.platform_number === selection.platform && item.cardinal_direction === selection.direction);
+  const platform = matches?.length === 1 ? matches[0] : undefined;
+  const coverage = station && platform ? platform.services.map(service => ({
+    service, feed: serviceCapability(station, platform, service).feed,
+  })) : [];
+  const railNotice = coverage.some(({ service }) => service.line_id === 'national-rail') ? ['TfL departures only'] : [];
+  const unsupported = coverage.filter(({ feed }) => feed === 'unsupported').map(({ service }) =>
+    [service.line_name, service.direction_towards.trim() ? 'Towards ' + service.direction_towards : null, 'Live departures unsupported']
+      .filter(Boolean).join(' · '));
+  const caveats = [...new Set([...railNotice, ...unsupported])];
+  const relevantFeeds = coverage.filter(({ feed }) => feed === 'supported')
+    .map(({ service }) => ({ lineId: service.line_id, stopAreaId: service.stop_area_naptan_code }));
+  const rows = boardRows(state.snapshot, selection, now, limit)
+    .map(row => ({ ...row, identity: departureIdentity(row, platform?.services) }));
+  const unknown = state.snapshot?.station.id === selection.stationId ? unassignedCount(state.snapshot, now) : 0;
+  const assignmentCopy = unknown === 1 ? '1 station prediction awaits platform assignment'
+    : `${unknown} station predictions await platform assignment`;
+  let status = boardStatus(state, now, online, relevantFeeds, limited);
+  if (online && !limited && !state.error && !state.pending && coverage.length && !relevantFeeds.length) {
+    status = { tone: 'dim', label: coverage.every(({ feed }) => feed === 'unsupported')
+      ? 'Live departures unsupported' : 'Live departures awaiting verification' };
+  } else if (status.tone === 'success' && !rows.length && unknown > 0) {
+    status = { tone: 'warning', label: assignmentCopy };
+  }
+  return { platform, rows, status, caveats, unknown, assignmentCopy };
 }

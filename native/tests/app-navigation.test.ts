@@ -69,6 +69,7 @@ vi.mock('../src/ManageScreens', () => ({
   PlansScreen: 'PlansScreen', ManageScreen: 'ManageScreen', SettingsScreen: 'SettingsScreen', AboutScreen: 'AboutScreen',
 }));
 vi.mock('../src/SearchScreens', () => ({ PickerScreen: 'PickerScreen', PlatformDetailsScreen: 'PlatformDetailsScreen', SearchScreen: 'SearchScreen' }));
+vi.mock('../src/OnboardingOffer', () => ({ FirstSaveOfferScreen: 'FirstSaveOfferScreen', WidgetSetupScreen: 'WidgetSetupScreen' }));
 vi.mock('../src/runtime', () => ({ createRuntime: boundary.runtime }));
 vi.mock('../src/screen-context', () => ({ Runtime: { Provider: 'RuntimeProvider' } }));
 vi.mock('../src/theme', () => ({ Theme: { Provider: 'ThemeProvider' }, paletteFor: (light: boolean) => ({ bg: light ? 'paper' : 'charcoal', surface: light ? 'white' : 'black', fg: light ? 'black' : 'white', border: 'border' }) }));
@@ -410,13 +411,15 @@ it('keeps synthetic fixtures independent of device connectivity and NetInfo conf
 it('registers the widget link only for mock plans and initializes Plans with Home behind it', () => {
   const runtime = { stations: {}, catalogue: {}, synthetic: false };
   boundary.runtime.mockReturnValue({ ...runtime, preferences: { get: () => ({}), subscribe: () => () => {} } });
-  expect(screenPresentations(App()).some(screen => screen.name === 'Plans')).toBe(false);
+  expect(screenPresentations(App()).some(screen => ['Plans', 'WidgetSetup'].includes(screen.name))).toBe(false);
 
   boundary.slots = [];
   boundary.cursor = 0;
   boundary.runtime.mockReturnValue({ ...runtime, preferences: { get: () => ({ mockPlan: 'free' }), subscribe: () => () => {} } });
   const tree = App();
   expect(screenPresentations(tree)).toContainEqual({ name: 'Plans', presentation: 'card' });
+  expect(screenPresentations(tree)).toContainEqual({ name: 'FirstSaveOffer', presentation: 'formSheet' });
+  expect(screenPresentations(tree)).toContainEqual({ name: 'WidgetSetup', presentation: 'card' });
   expect(nodes(tree).find(node => node.type === 'NavigationContainer')?.props.linking).toBe(plansLinking);
   const url = 'nextbranch://plans';
   expect(plansLinking.filter?.(url)).toBe(true);
