@@ -52,16 +52,13 @@ export function PlanComparison() {
 }
 
 /** Lets testers choose a sample price before activating the single local Pro entitlement. */
-export function MockPurchase({ onActivate, onContinueFree }: { onActivate: () => void; onContinueFree?: () => void }) {
+export function MockPurchase({ onActivate }: { onActivate: () => void }) {
   const [billing, setBilling] = useState<(typeof prices)[number][0]>('Annual');
   return <View>
     <Label tone="dim" size={13} style={{ marginBottom: 8 }}>TestFlight simulation. Nothing will be charged.</Label>
     {prices.map(([term, price]) => <Result key={term} title={term} detail={price}
       titleEmphasis selected={billing === term} onPress={() => setBilling(term)} />)}
-    <View style={ui.wrap}>
-      <Action primary onPress={onActivate}>Simulate Pro purchase</Action>
-      {onContinueFree && <Action onPress={onContinueFree}>Continue free</Action>}
-    </View>
+    <Action primary onPress={onActivate}>Simulate Pro purchase</Action>
   </View>;
 }
 
@@ -97,14 +94,16 @@ export function FirstSaveOfferScreen({ navigation, route }: Screen<'FirstSaveOff
     preferences.setMockPlan('pro');
     AccessibilityInfo.announceForAccessibility('Pro is active');
   };
-  // The native form sheet sizes its scroll view to the full sheet. Keep the
-  // header and actions inside it so the native frame cannot cover them.
+  // The native form sheet sizes its scroll view to the full sheet. Pin the
+  // dismissal action in the header of that scroll view.
   return <ScrollView style={{ flex: 1, backgroundColor: colors.bg }}
     contentInsetAdjustmentBehavior="automatic" stickyHeaderIndices={[0]}>
     <View style={{ backgroundColor: colors.surface, borderBottomColor: colors.border, borderBottomWidth: 1 }}>
       <View style={[ui.row, { minHeight: 52, paddingHorizontal: 15, gap: 4 }]}>
         <Label size={18} bold accessibilityRole="header" style={[ui.flex, { paddingVertical: 6 }]}>NextBranch Pro</Label>
-        <TextAction label="Close" onPress={navigation.goBack} />
+        <View style={{ maxWidth: '60%' }}>
+          <TextAction label={mockPlan === 'pro' ? 'Close' : 'Continue with Free'} onPress={navigation.goBack} />
+        </View>
       </View>
     </View>
     <View style={[ui.body, { gap: 12, width: '100%', maxWidth: 600, alignSelf: 'center' }]}>
@@ -117,7 +116,7 @@ export function FirstSaveOfferScreen({ navigation, route }: Screen<'FirstSaveOff
           emptyMessage={status.tone === 'success' ? undefined : status.label} />
         {caveats.length > 0 && <Label tone="dim" size={13}>{caveats.join('\n')}</Label>}
         <PlanComparison />
-        <MockPurchase onActivate={activate} onContinueFree={navigation.goBack} />
+        <MockPurchase onActivate={activate} />
       </>}
     </View>
   </ScrollView>;

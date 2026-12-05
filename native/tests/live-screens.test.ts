@@ -932,21 +932,27 @@ it('dismisses the saved-platform offer without changing the plan and offers widg
   const offer = () => screenElements(render('offer', () =>
     FirstSaveOfferScreen({ navigation, route: { params: { selection } } } as unknown as Screen<'FirstSaveOffer'>)));
 
-  // iOS form sheets size their native scroll view to the sheet. The heading and
-  // choices must share that scroll layout so no fixed sibling can cover them.
   const scroll = offer().find(node => node.type === 'ScrollView');
+  expect(scroll?.props.stickyHeaderIndices).toEqual([0]);
+  const [header] = Children.toArray(scroll?.props.children);
+  const continueWithFree = screenElements(header).find(node =>
+    node.type === 'TextAction' && node.props.label === 'Continue with Free');
+  expect(continueWithFree).toBeDefined();
   const content = screenElements(scroll?.props.children);
   expect(content.some(node => node.props.children === 'Platform saved')).toBe(true);
   expect(content.find(node => node.type === PlatformPreview)?.props.label).toBe('Saved departure board');
   expect(content.some(node => node.type === PlanComparison)).toBe(true);
   const purchase = content.find(node => node.type === MockPurchase)!;
   const actions = screenElements(render('offer-purchase', () => MockPurchase(purchase.props as Parameters<typeof MockPurchase>[0])));
-  actions.find(node => node.props.children === 'Continue free')!.props.onPress();
+  continueWithFree!.props.onPress();
   expect(navigation.goBack).toHaveBeenCalledOnce();
   expect(preferences.get()).toMatchObject({ cards: [selection], mockPlan: 'free' });
 
   actions.find(node => node.props.children === 'Simulate Pro purchase')!.props.onPress();
-  expect(offer().some(node => node.type === WidgetSetup)).toBe(true);
+  const upgradedOffer = offer();
+  expect(upgradedOffer.some(node => node.type === WidgetSetup)).toBe(true);
+  expect(upgradedOffer.some(node => node.type === 'TextAction' && node.props.label === 'Close')).toBe(true);
+  expect(upgradedOffer.some(node => node.props.label === 'Continue with Free')).toBe(false);
   expect(preferences.get()).toMatchObject({ cards: [selection], mockPlan: 'pro' });
 });
 
