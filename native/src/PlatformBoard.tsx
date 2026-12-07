@@ -135,12 +135,12 @@ export function PlatformPreview({ label, station, platform, style, rows, emptyMe
   const board = boardPalette[style];
   const [width, setWidth] = useState(0);
   return <View style={{ borderRadius: 12, overflow: 'hidden', borderWidth: 1, borderColor: colors.border }}>
-    <View style={{ backgroundColor: colors.surface, paddingHorizontal: 12, paddingVertical: 10, gap: 3 }}>
+    <View style={{ backgroundColor: colors.surface, paddingHorizontal: 16, paddingVertical: 16, gap: 8 }}>
       <Label size={12} tone="dim">{label}</Label>
       <Label size={19} bold>{station}</Label>
       <Label size={14} tone="dim">{platform}</Label>
     </View>
-    <View style={{ backgroundColor: board.background, paddingHorizontal: 9, paddingVertical: 4,
+    <View style={{ backgroundColor: board.background, paddingHorizontal: 16, paddingVertical: 8,
       borderTopWidth: 1, borderColor: board.frame }}>
       <View onLayout={event => setWidth(event.nativeEvent.layout.width)}>
         {rows.length ? rows.map(({ destination, countdown }, index) => <TrainRow key={index}

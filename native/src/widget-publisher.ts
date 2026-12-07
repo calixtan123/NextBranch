@@ -30,7 +30,7 @@ export function connectSavedPlatformWidgets({
     }
   };
   const publish = () => {
-    const { ready, cards, mode, interfaceTheme, mockPlan } = preferences.get();
+    const { ready, cards, mode, mockPlan } = preferences.get();
     if (!ready) return;
     if (mockPlan === 'free') {
       update({ mockPlan, pages: [] }, mockPlan);
@@ -62,7 +62,7 @@ export function connectSavedPlatformWidgets({
         const board = widgetBoard({ selection, catalogue, state, online, limited, observationNow, wallNow,
           previous: previous.get(key),
           stationName: station?.station_name ?? state.snapshot?.station.name ?? byId.get(selection.stationId)?.name ?? selection.stationId,
-          style: effectiveStyle(mode, selection), interfaceTheme, services, relevantFeeds });
+          style: effectiveStyle(mode, selection), interfaceTheme: 'dark', services, relevantFeeds });
         return { key, selection, board, relevantFeeds, ...(services ? { services } : {}),
           ...(!catalogue.has(selection) ? { review: true } : {}) };
       }),

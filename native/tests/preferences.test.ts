@@ -412,22 +412,40 @@ it('enforces active replacement and undo limits while leaving the paused collect
   expect(keys(owner.get().pausedCards)).toEqual(keys([c, d]));
 });
 
-it('persists Set up later without consuming the first Free save', async () => {
+it('loads an older skipped welcome without treating setup as complete', async () => {
+  const storage = localStorage({ [mockKey]: JSON.stringify({ version: 1, mockPlan: 'free', cards: [],
+    pausedCards: [], mode: 'amber', recent: [], welcomeDismissed: true, firstSaveCompleted: false }) });
+  const owner = mockOwner(storage);
+  await owner.load();
+
+  expect(owner.get()).toMatchObject({ ready: true, firstSaveCompleted: false, cards: [] });
+  expect(owner.save(a)).toBe('saved-with-offer');
+  await owner.flush();
+  expect(JSON.parse((await storage.getItem(mockKey))!)).toMatchObject({ firstSaveCompleted: true, cards: [a] });
+});
+
+it('persists the mock trial with the Pro entitlement and clears it when switching to Free', async () => {
   const storage = localStorage();
   const owner = mockOwner(storage);
   await owner.load();
-  expect(owner.get()).toMatchObject({ ready: true, welcomeDismissed: false, firstSaveCompleted: false });
+  const endsAt = Date.now() + 7 * 24 * 60 * 60 * 1_000;
 
-  owner.dismissWelcome();
+  expect(owner.startMockTrial(endsAt)).toBe(false);
+  owner.save(a);
+  expect(owner.startMockTrial(Number.NaN)).toBe(false);
+  expect(owner.startMockTrial(endsAt)).toBe(true);
+  expect(owner.startMockTrial(endsAt + 1_000)).toBe(false);
   await owner.flush();
+
   const resumed = mockOwner(storage);
   await resumed.load();
-
-  expect(resumed.get()).toMatchObject({ welcomeDismissed: true, firstSaveCompleted: false, cards: [] });
-  expect(resumed.save(a)).toBe('saved-with-offer');
+  expect(resumed.get()).toMatchObject({ mockPlan: 'pro', mockTrialEndsAt: endsAt, cards: [a] });
+  resumed.setMockPlan('free');
+  expect(resumed.get()).toMatchObject({ mockPlan: 'free', mockTrialEndsAt: undefined, cards: [a] });
   await resumed.flush();
-  const snapshot = JSON.parse((await storage.getItem(mockKey))!);
-  expect(snapshot).toMatchObject({ welcomeDismissed: true, firstSaveCompleted: true, cards: [a] });
+  const cancelled = mockOwner(storage);
+  await cancelled.load();
+  expect(cancelled.get().mockTrialEndsAt).toBeUndefined();
 });
 
 it('consumes the offer once despite a stale double save, plan switches and removal of all cards', async () => {
@@ -468,16 +486,10 @@ it('clears active and paused cards and replays the first-save offer after relaun
 
   expect(resumed.get()).toMatchObject({ mockPlan: 'free', cards: [], pausedCards: [],
     welcomeDismissed: false, firstSaveCompleted: false });
-  resumed.dismissWelcome();
-  await resumed.flush();
-
-  const skipped = mockOwner(storage);
-  await skipped.load();
-  expect(skipped.get()).toMatchObject({ welcomeDismissed: true, firstSaveCompleted: false });
-  expect(skipped.save(selection(camden, '99'))).toBe('invalid');
-  expect(skipped.save(c)).toBe('saved-with-offer');
-  expect(skipped.save(c)).toBe('duplicate');
-  expect(skipped.save(d)).toBe('saved');
+  expect(resumed.save(selection(camden, '99'))).toBe('invalid');
+  expect(resumed.save(c)).toBe('saved-with-offer');
+  expect(resumed.save(c)).toBe('duplicate');
+  expect(resumed.save(d)).toBe('saved');
 });
 
 it('reserves the rearmed Free offer for older reset snapshots with cards still at capacity', async () => {
@@ -485,7 +497,6 @@ it('reserves the rearmed Free offer for older reset snapshots with cards still a
     pausedCards: [c], mode: 'amber', recent: [], welcomeDismissed: false, firstSaveCompleted: false }) });
   const owner = mockOwner(storage);
   await owner.load();
-  owner.dismissWelcome();
   owner.remove(selectionKey(a));
   expect(owner.undo()).toBe('restored');
   expect(owner.activatePaused(selectionKey(c), selectionKey(a))).toBe(true);

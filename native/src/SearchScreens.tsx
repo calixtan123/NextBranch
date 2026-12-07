@@ -31,42 +31,38 @@ export function SearchScreen({ navigation, route }: Screen<'Search'>) {
   const searching = synthetic ? query.trim().length > 0 : result.state !== 'empty-query';
   const missing = !synthetic && result.state === 'missing-catalogue';
   const noMatches = guided
-    ? 'No stations found. Try a Tube station name such as Camden Town.'
+    ? 'No stations found. Try a station name such as Camden Town.'
     : 'No stations found. Try another search.';
   const legacy = synthetic ? (searching ? searchStations(query) : recent.flatMap(id => byId.get(id) ?? [])) : [];
   const stations = searching ? result.stations : recent.flatMap(id => discovery.catalogue?.stationsByAnyId.get(id) ?? []);
-  const rows = synthetic ? legacy.map(station => ({ id: station.id, name: station.name, lines: [{ id: 'northern', name: 'Northern line' }] }))
+  const rows = guided && !searching ? [] : synthetic ? legacy.map(station => ({ id: station.id, name: station.name, lines: [{ id: 'northern', name: 'Northern line' }] }))
     : stations.map(station => ({ id: station.station_id, name: station.station_name,
       lines: lineLabels(station.platforms.flatMap(platform => platform.services)) }));
-  return <Surface title="Search stations" onBack={navigation.goBack}
-    headerAction={<TextAction label="Cancel" onPress={navigation.goBack} />}>
-    {guided && <Label bold style={{ marginHorizontal: 4, marginBottom: 6 }}>Tube station name</Label>}
+  return <Surface guided={guided} title={guided ? "Find your station" : "Search stations"} onBack={navigation.goBack}
+    headerAction={guided ? undefined : <TextAction label="Cancel" onPress={navigation.goBack} />}>
     <GlassSurface accent={accent} style={[ui.row, {
       minHeight: 48,
-      paddingHorizontal: 12, gap: 8, marginBottom: guided ? 6 : 16,
+      paddingHorizontal: guided ? 16 : 12, gap: 8, marginBottom: guided ? 8 : 16,
     }]}>
       <Icon name="search" tone="dim" size={16} />
-      <TextInput accessibilityLabel={guided ? 'Tube station name' : 'Station name'}
+      <TextInput autoFocus={guided} accessibilityLabel="Station name" keyboardAppearance="dark"
         placeholder={guided ? 'e.g. Camden Town' : 'Station name'} placeholderTextColor={colors.dim}
         value={query} onChangeText={setQuery} returnKeyType="search" autoCorrect={false}
         selectionColor={colors.fg}
         style={[ui.flex, { minHeight: 48, color: colors.fg, fontSize: 17, fontFamily: 'System' }]} />
       {query !== '' && <IconButton icon="clear" label="Clear station search" tone="dim" onPress={() => setQuery('')} />}
     </GlassSurface>
-    {guided && <Label tone="dim" size={13} style={{ marginHorizontal: 4, marginBottom: 14 }}>
-      Choose a station. You’ll pick your platform next.
-    </Label>}
-    <Label accessibilityRole="header" tone="dim" size={15} style={{ marginTop: 4, marginBottom: 8, marginHorizontal: 4 }}>
+    {(searching || !guided) && <Label accessibilityRole="header" tone="dim" size={15} style={{ marginTop: guided ? 8 : 4, marginBottom: 8, marginHorizontal: guided ? 0 : 4 }}>
       {searching ? 'Search results' : 'Recent searches'}
-    </Label>
+    </Label>}
     {!missing && rows.map(station => <Result key={station.id} title={station.name} detail="" presentation="station-search" onPress={() => {
       Keyboard.dismiss();
       preferences.selectStation(station.id);
-      navigation.navigate('Picker', { stationId: station.id });
+      navigation.navigate('Picker', { stationId: station.id, ...(guided && { guided: true }) });
     }}><LineLabels lines={station.lines} presentation="station-search" /></Result>)}
     {missing ? <Label tone="dim" accessibilityRole="alert">
       Station catalogue is unavailable. Close and reopen the app to retry. If this continues, update or reinstall the app.
-    </Label> : !rows.length && <Label tone="dim">
+    </Label> : !rows.length && (searching || !guided) && <Label tone="dim">
       {searching ? noMatches : 'Your two most recent searches will appear here.'}
     </Label>}
   </Surface>;
@@ -75,17 +71,17 @@ export function SearchScreen({ navigation, route }: Screen<'Search'>) {
 /** Lists actual eligible physical platforms once with published directions and services. */
 export function PickerScreen({ navigation, route }: Screen<'Picker'>) {
   const { catalogue, discovery, synthetic } = useRuntime();
-  const { stationId } = route.params;
+  const { stationId, guided } = route.params;
   const station = discovery.catalogue?.stationsByAnyId.get(stationId);
   const name = synthetic ? byId.get(stationId)?.name ?? stationId : station?.station_name ?? stationId;
   const platforms = synthetic ? [] : station?.platforms ?? [];
   const fixturePlatforms = synthetic ? catalogue.at(stationId) : [];
   const directions = ['Southbound', 'Northbound', 'Eastbound', 'Westbound', ''] as const;
-  return <Surface title="Select platform" onBack={navigation.goBack}>
-    <Label size={22} bold accessibilityRole="header" style={{ marginVertical: 5 }}>{name}</Label>
-    <Label tone="dim">Select a physical platform to inspect its details.</Label>
+  return <Surface guided={guided} title="Select platform" onBack={navigation.goBack}>
+    <Label size={22} bold accessibilityRole="header" style={{ marginVertical: guided ? 8 : 5 }}>{name}</Label>
+    <Label tone="dim">{guided ? 'Which direction do you usually travel?' : 'Select a physical platform to inspect its details.'}</Label>
     {platformLineGroups(platforms).map(group => <View key={group.key}>
-      <View style={{ marginTop: 24, marginBottom: 8, marginHorizontal: 4 }}>
+      <View style={{ marginTop: 24, marginBottom: 8, marginHorizontal: guided ? 0 : 4 }}>
         <LineLabels lines={group.lines} heading />
       </View>
       {group.platforms.map(platform => {
@@ -93,7 +89,7 @@ export function PickerScreen({ navigation, route }: Screen<'Picker'>) {
         return <Result key={platform.platform_id}
           title={platformPickerTitle(platform.cardinal_direction, platform.platform_number)} titleEmphasis
           detail={platformPickerDestination(platform.services)}
-          onPress={() => selection ? navigation.navigate('Departures', { selection })
+          onPress={() => selection ? navigation.navigate('Departures', { selection, ...(guided && { guided }) })
             : navigation.navigate('PlatformDetails', { stationId: station!.station_id, platformId: platform.platform_id })} />;
       })}
     </View>)}
@@ -101,14 +97,14 @@ export function PickerScreen({ navigation, route }: Screen<'Picker'>) {
       const fixtures = fixturePlatforms.filter(platform => platform.direction === direction);
       return fixtures.length > 0 && <View key={direction}>
         <Label tone="dim" size={15} accessibilityRole="header"
-          style={{ marginTop: 24, marginBottom: 8, marginHorizontal: 4 }}>{direction || 'Direction not published'}</Label>
+          style={{ marginTop: 24, marginBottom: 8, marginHorizontal: guided ? 0 : 4 }}>{direction || 'Direction not published'}</Label>
         {fixtures.map(selection => <Result key={selectionKey(selection)} title={platformPickerTitle(selection.direction, selection.platform)} titleEmphasis
-          detail="" onPress={() => navigation.navigate('Departures', { selection })} />)}
+          detail="" onPress={() => navigation.navigate('Departures', { selection, ...(guided && { guided }) })} />)}
       </View>;
     })}
     {!platforms.length && !fixturePlatforms.length && <View style={{ marginTop: 16, gap: 12 }}>
       <Label tone="dim" accessibilityRole="alert">Platform information is unavailable for this station. Choose another station or reopen the app to retry.</Label>
-      <Action onPress={() => navigation.navigate('Search')}>Search stations</Action>
+      <Action onPress={() => navigation.goBack()}>Search stations</Action>
     </View>}
   </Surface>;
 }

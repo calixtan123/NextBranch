@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Pressable, RefreshControl, ScrollView, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Image, Pressable, RefreshControl, ScrollView, useWindowDimensions, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import type { createRuntime } from './runtime';
 import { IconButton, Label, ui, usePalette } from './theme';
@@ -60,9 +60,9 @@ export function useRefresh() {
 }
 
 /** Uses native scrolling, safe-area layout from the root and the pinned compact header. */
-export function Surface({ title, onBack, headerAction, children, refresh, refreshing = false, scrollEnabled = true }: {
+export function Surface({ title, onBack, headerAction, children, refresh, refreshing = false, scrollEnabled = true, brandMark, footer, guided = false }: {
   title: string; onBack?: () => void; headerAction?: ReactNode; children: ReactNode; refresh?: () => void; refreshing?: boolean;
-  scrollEnabled?: boolean;
+  scrollEnabled?: boolean; brandMark?: boolean; guided?: boolean; footer?: ReactNode;
 }) {
   const colors = usePalette();
   const preferences = usePreferences();
@@ -88,10 +88,14 @@ export function Surface({ title, onBack, headerAction, children, refresh, refres
   return <View style={{ flex: 1, backgroundColor: colors.bg }}>
     <View style={[ui.row, {
       minHeight: 52, paddingHorizontal: onBack ? 4 : 15, paddingRight: 15,
-      gap: 4, backgroundColor: colors.surface, borderBottomColor: colors.border, borderBottomWidth: 1,
+      gap: 4, backgroundColor: brandMark ? colors.bg : colors.surface,
+      ...(guided && { minHeight: 56, paddingHorizontal: 16, paddingRight: 16, gap: 8 }),
+      borderBottomColor: colors.border, borderBottomWidth: brandMark ? 0 : 1,
     }]}>
       {onBack && <IconButton icon="back" label="Back" onPress={onBack} />}
-      <Label size={onBack ? 17 : 18} bold accessibilityRole="header" style={[ui.flex, { letterSpacing: -.5, paddingVertical: 6 }]}>
+      {brandMark && <Image source={require('../assets/icon.png')} accessible={false}
+        style={{ width: 28, height: 28, borderRadius: 7, marginLeft: guided ? 0 : 7, marginRight: guided ? 0 : 5 }} />}
+      <Label size={onBack ? 17 : 18} bold accessibilityRole="header" style={[ui.flex, { letterSpacing: -.5, paddingVertical: guided ? 8 : 6 }]}>
         {title}
       </Label>
       {headerAction}
@@ -116,7 +120,7 @@ export function Surface({ title, onBack, headerAction, children, refresh, refres
         }
       } : undefined}
       scrollEventThrottle={pullEnabled ? 32 : undefined}
-      contentContainerStyle={[ui.body, width > 600 && { width: 600, alignSelf: 'center' }]}
+      contentContainerStyle={[ui.body, guided && { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 16 }, width > 600 && { width: 600, alignSelf: 'center' }]}
       refreshControl={refresh ? <RefreshControl enabled={pullEnabled} onRefresh={() => callback.current?.()} refreshing={refreshing} tintColor={colors.dim} /> : undefined}>
       {(pull || refreshing) && <Label tone="dim" size={11} style={{ textAlign: 'center', marginBottom: 10 }}>
         {refreshing ? 'Refreshing…' : pull === 'hold' ? 'Hold to refresh' : 'Pull down to refresh'}
@@ -127,6 +131,8 @@ export function Surface({ title, onBack, headerAction, children, refresh, refres
         Illustrative departures · Synthetic platform labels · Not live
       </Label>}
     </ScrollView>
+    {preferences.ready && footer && <View style={{ paddingHorizontal: guided ? 16 : 22, paddingVertical: guided ? 16 : 12,
+      width: '100%', maxWidth: 600, alignSelf: 'center' }}>{footer}</View>}
   </View>;
 }
 

@@ -21,6 +21,7 @@ type State = {
   cards: readonly Card[];
   pausedCards: readonly Card[];
   mockPlan?: MockPlan;
+  mockTrialEndsAt?: number;
   mode: Mode;
   recent: readonly string[];
   warning: string | null;
@@ -36,6 +37,7 @@ const completedOnboarding = { welcomeDismissed: true, firstSaveCompleted: true }
 const firstRun = {
   cards: [], pausedCards: [], mode: 'amber', recent: [], interfaceTheme: undefined,
   removal: null, welcomeDismissed: false, firstSaveCompleted: false,
+  mockTrialEndsAt: undefined,
 } satisfies Partial<State>;
 
 type Decoded = { kind: 'valid' | 'corrupt'; preferences: Partial<State> } | { kind: 'future' };
@@ -66,6 +68,7 @@ function decode(raw: string | null, isKnownStation: (id: string) => boolean, can
     (style(data.mode) === undefined && data.mode !== 'custom');
   const fromMock = mockPlans && !fromLegacy;
   const mockPlan = mockPlans ? (fromMock && data.mockPlan === 'pro' ? 'pro' : 'free') : undefined;
+  const mockTrialEndsAt = mockPlan === 'pro' && isTrialDate(data.mockTrialEndsAt) ? data.mockTrialEndsAt : undefined;
   if (fromMock && ((data.mockPlan !== 'free' && data.mockPlan !== 'pro') || !Array.isArray(data.pausedCards))) {
     corrupt = true;
   }
@@ -100,9 +103,13 @@ function decode(raw: string | null, isKnownStation: (id: string) => boolean, can
     typeof welcomeDismissed === 'boolean' && firstSaveCompleted === false
     ? { welcomeDismissed, firstSaveCompleted } : completedOnboarding;
   return { kind: corrupt ? 'corrupt' : 'valid', preferences: {
-    ...splitCards(cards, mockPlan, paused), ...onboarding, mockPlan,
+    ...splitCards(cards, mockPlan, paused), ...onboarding, mockPlan, mockTrialEndsAt,
     mode: style(data.mode) ?? (data.mode === 'custom' ? 'custom' : 'amber'), recent, interfaceTheme,
   } };
+}
+
+function isTrialDate(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(new Date(value).getTime()) && value > 0;
 }
 
 /** Resolves the common board style without discarding saved individual overrides. */
@@ -148,9 +155,9 @@ export function createPreferences(
   const persist = (snapshot: State, onSaved?: () => void, failure = 'Could not save platform preferences. ' + persistenceWarning) => {
     if (!writable) return Promise.resolve(false);
     const generation = resetGeneration;
-    const { cards, mode, recent, interfaceTheme, mockPlan, pausedCards, welcomeDismissed, firstSaveCompleted } = snapshot;
+    const { cards, mode, recent, interfaceTheme, mockPlan, mockTrialEndsAt, pausedCards, welcomeDismissed, firstSaveCompleted } = snapshot;
     const payload = JSON.stringify({ version: 1, cards, mode, recent, interfaceTheme, welcomeDismissed, firstSaveCompleted,
-      ...(mockPlan && { mockPlan, pausedCards }),
+      ...(mockPlan && { mockPlan, mockTrialEndsAt, pausedCards }),
     });
     writeQueue = writeQueue.then(async () => {
       // A confirmed reset supersedes queued writes from the previous session.
@@ -182,6 +189,11 @@ export function createPreferences(
     const showOffer = state.mockPlan === 'free' && !state.firstSaveCompleted;
     commit({ cards, ...completedOnboarding });
     return showOffer ? 'saved-with-offer' : 'saved';
+  };
+  const changeMockPlan = (mockPlan: MockPlan, mockTrialEndsAt?: number) => {
+    const { cards, pausedCards } = state;
+    const collections = mockPlan === 'pro' ? splitCards([...cards, ...pausedCards], mockPlan) : splitCards(cards, mockPlan, pausedCards);
+    commit({ mockPlan, mockTrialEndsAt, ...collections });
   };
   return {
     get: () => state,
@@ -224,10 +236,6 @@ export function createPreferences(
       else publish(recovered);
     })(),
     flush: () => writeQueue,
-    /** Leaves the Welcome screen without consuming the first successful save. */
-    dismissWelcome() {
-      if (state.ready && !state.welcomeDismissed) commit({ welcomeDismissed: true });
-    },
     canResetOnboarding,
     /** Restores first-launch preferences after the isolated mock snapshot is saved. */
     async resetOnboarding(): Promise<boolean> {
@@ -257,9 +265,14 @@ export function createPreferences(
     },
     setMockPlan(mockPlan: MockPlan) {
       if (!state.ready || !state.mockPlan || state.mockPlan === mockPlan) return;
-      const { cards, pausedCards } = state;
-      const collections = mockPlan === 'pro' ? splitCards([...cards, ...pausedCards], mockPlan) : splitCards(cards, mockPlan, pausedCards);
-      commit({ mockPlan, ...collections });
+      changeMockPlan(mockPlan);
+    },
+    /** Activates the simulated Pro entitlement after a completed platform save. */
+    startMockTrial(endsAt: number): boolean {
+      if (!state.ready || !state.firstSaveCompleted || !state.cards.length || state.mockPlan !== 'free' ||
+        !isTrialDate(endsAt) || endsAt <= now()) return false;
+      changeMockPlan('pro', endsAt);
+      return true;
     },
     activatePaused(key: string, swapKey?: string): boolean {
       const index = pausedIndexOf(key);

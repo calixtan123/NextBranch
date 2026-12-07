@@ -4,7 +4,7 @@
     "slug": "nextbranch-iphone",
     "version": "0.0.1",
     "orientation": "default",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "dark",
     "platforms": [
       "ios"
     ],

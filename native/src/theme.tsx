@@ -77,13 +77,13 @@ export function IconButton({ icon, label, onPress, tone = 'selected', size, disa
 }
 
 /** A system-blue primary or secondary action with a native touch target. */
-export function Action({ children, onPress, primary, disabled }: {
-  children: ReactNode; onPress: () => void; primary?: boolean; disabled?: boolean;
+export function Action({ children, onPress, primary, disabled, fullWidth }: {
+  children: ReactNode; onPress: () => void; primary?: boolean; disabled?: boolean; fullWidth?: boolean;
 }) {
   const colors = usePalette();
   return <Pressable accessibilityRole="button" disabled={disabled} accessibilityState={{ disabled }} onPress={onPress}
     style={({ pressed }) => [ui.button, {
-      alignSelf: 'flex-start', borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10,
+      alignSelf: fullWidth ? 'stretch' : 'flex-start', borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10,
       backgroundColor: primary ? colors.primary : colors.surface,
       opacity: pressed || disabled ? 0.55 : 1,
     }]}>

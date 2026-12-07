@@ -19,7 +19,7 @@ const boundary = vi.hoisted(() => ({
   configureNetwork: vi.fn(), subscribeNetwork: vi.fn(), unsubscribeNetwork: vi.fn(),
   network: undefined as ((state: { isConnected: boolean | null; isInternetReachable: boolean | null }) => void) | undefined,
   foreground: undefined as ((state: string) => void) | undefined,
-  removeForeground: vi.fn(), removeMotion: vi.fn(),
+  removeForeground: vi.fn(), removeMotion: vi.fn(), getInitialURL: vi.fn(),
 }));
 vi.mock('react', async importOriginal => ({
   ...await importOriginal<typeof import('react')>(),
@@ -45,6 +45,7 @@ vi.mock('react-native', () => ({
     return { remove: boundary.removeForeground };
   } },
   Appearance: { setColorScheme: boundary.appearance },
+  Linking: { getInitialURL: boundary.getInitialURL },
   StatusBar: 'StatusBar', useColorScheme: () => boundary.scheme,
 }));
 vi.mock('@react-native-community/netinfo', () => ({ default: {
@@ -170,7 +171,7 @@ function nodes(node: ReactNode): import('react').ReactElement<Record<string, any
     ? [child, ...nodes(child.props.children)] : []);
 }
 
-it('subscribes the root presentation to theme changes while retaining its runtime and navigation tree', async () => {
+it('keeps the app dark with a light system or a saved light preference', async () => {
   const preferences = createPreferences({ getItem: async () => null, setItem: async () => undefined }, createCatalogue({ version: 1, platforms: [] }));
   await preferences.load();
   const subscribe = vi.spyOn(preferences, 'subscribe');
@@ -190,18 +191,18 @@ it('subscribes the root presentation to theme changes while retaining its runtim
   const listener = vi.mocked(subscribe).mock.calls[0][0];
   const initialNavigator = initial.find(node => node.type === 'Navigator')!;
   expect(initial.find(node => node.type === 'StatusBar')!.props.barStyle).toBe('light-content');
-  expect(boundary.appearance).toHaveBeenLastCalledWith('unspecified');
+  expect(boundary.appearance).toHaveBeenLastCalledWith('dark');
   boundary.scheme = 'light';
   const systemLight = render();
-  expect(systemLight.find(node => node.type === 'ThemeProvider')!.props.value.bg).toBe('paper');
+  expect(systemLight.find(node => node.type === 'ThemeProvider')!.props.value.bg).toBe('charcoal');
   expect(preferences.get().interfaceTheme).toBeUndefined();
   preferences.setInterfaceTheme('light');
   expect(listener).toHaveBeenCalled();
   const light = render();
-  expect(light.find(node => node.type === 'ThemeProvider')!.props.value.bg).toBe('paper');
-  expect(light.find(node => node.type === 'NavigationContainer')!.props.theme.colors).toMatchObject({ background: 'paper', card: 'white', text: 'black' });
-  expect(light.find(node => node.type === 'StatusBar')!.props.barStyle).toBe('dark-content');
-  expect(boundary.appearance).toHaveBeenLastCalledWith('light');
+  expect(light.find(node => node.type === 'ThemeProvider')!.props.value.bg).toBe('charcoal');
+  expect(light.find(node => node.type === 'NavigationContainer')!.props.theme.colors).toMatchObject({ background: 'charcoal' });
+  expect(light.find(node => node.type === 'StatusBar')!.props.barStyle).toBe('light-content');
+  expect(boundary.appearance).toHaveBeenLastCalledWith('dark');
   expect(light.find(node => node.type === 'RuntimeProvider')!.props.value).toBe(runtime);
   expect(light.find(node => node.type === 'Navigator')!.type).toBe(initialNavigator.type);
   expect(boundary.runtime).toHaveBeenCalledTimes(1);
@@ -408,23 +409,34 @@ it('keeps synthetic fixtures independent of device connectivity and NetInfo conf
   expect(boundary.unsubscribeNetwork).not.toHaveBeenCalled();
 });
 
-it('registers the widget link only for mock plans and initializes Plans with Home behind it', () => {
+it('lets the widget link open Plans only after the first save', async () => {
   const runtime = { stations: {}, catalogue: {}, synthetic: false };
   boundary.runtime.mockReturnValue({ ...runtime, preferences: { get: () => ({}), subscribe: () => () => {} } });
   expect(screenPresentations(App()).some(screen => ['Plans', 'WidgetSetup'].includes(screen.name))).toBe(false);
 
   boundary.slots = [];
   boundary.cursor = 0;
-  boundary.runtime.mockReturnValue({ ...runtime, preferences: { get: () => ({ mockPlan: 'free' }), subscribe: () => () => {} } });
+  let firstSaveCompleted = false;
+  const url = 'nextbranch://plans';
+  const load = vi.fn(async () => { firstSaveCompleted = true; });
+  boundary.getInitialURL.mockImplementation(async () => {
+    expect(firstSaveCompleted).toBe(true);
+    return url;
+  });
+  boundary.runtime.mockReturnValue({ ...runtime, preferences: {
+    get: () => ({ mockPlan: 'free', firstSaveCompleted }), subscribe: () => () => {}, load,
+  } });
   const tree = App();
   expect(screenPresentations(tree)).toContainEqual({ name: 'Plans', presentation: 'card' });
   expect(screenPresentations(tree)).toContainEqual({ name: 'FirstSaveOffer', presentation: 'formSheet' });
   expect(screenPresentations(tree)).toContainEqual({ name: 'WidgetSetup', presentation: 'card' });
-  expect(nodes(tree).find(node => node.type === 'NavigationContainer')?.props.linking).toBe(plansLinking);
-  const url = 'nextbranch://plans';
-  expect(plansLinking.filter?.(url)).toBe(true);
-  expect(plansLinking.filter?.('nextbranch://departures')).toBe(false);
-  expect(plansLinking.filter?.('nextbranch://plans?pendingSave=untrusted')).toBe(false);
+  const linking = nodes(tree).find(node => node.type === 'NavigationContainer')?.props.linking as
+    typeof plansLinking & { getInitialURL: () => Promise<string | null> };
+  expect(linking.filter?.(url)).toBe(false);
+  expect(await linking.getInitialURL()).toBe(url);
+  expect(linking.filter?.(url)).toBe(true);
+  expect(linking.filter?.('nextbranch://departures')).toBe(false);
+  expect(linking.filter?.('nextbranch://plans?pendingSave=untrusted')).toBe(false);
   const path = url.slice(plansLinking.prefixes[0].length);
   const state = getStateFromPath(path, plansLinking.config);
   expect(state?.routes.map(route => route.name)).toEqual(['Home', 'Plans']);

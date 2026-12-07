@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { AccessibilityInfo, Appearance, AppState, Platform, StatusBar, useColorScheme } from 'react-native';
+import { AccessibilityInfo, Appearance, AppState, Linking, Platform, StatusBar } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
-import { DarkTheme, DefaultTheme, NavigationContainer } from '@react-navigation/native';
+import { DarkTheme, NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { DeparturesScreen, HomeScreen } from './LiveScreens';
@@ -12,7 +12,6 @@ import { createRuntime } from './runtime';
 import { Runtime } from './screen-context';
 import { PickerScreen, PlatformDetailsScreen, SearchScreen } from './SearchScreens';
 import { paletteFor, Theme } from './theme';
-import { ReducedMotion } from './WidgetSetupAnimation';
 
 const Stack = createNativeStackNavigator<Routes>();
 
@@ -21,16 +20,22 @@ export function App() {
   const [runtime] = useState(createRuntime);
   const [reducedMotion, setReducedMotion] = useState<boolean | null>(null);
   const { preferences, stations, catalogue, synthetic } = runtime;
-  const { interfaceTheme, mockPlan } = useSyncExternalStore(preferences.subscribe, preferences.get);
-  const systemScheme = useColorScheme();
-  const light = (interfaceTheme ?? systemScheme) === 'light';
-  const palette = paletteFor(light);
+  const { mockPlan } = useSyncExternalStore(preferences.subscribe, preferences.get);
+  const [linking] = useState(() => ({
+    ...plansLinking,
+    filter: (url: string) => preferences.get().firstSaveCompleted && plansLinking.filter?.(url) === true,
+    getInitialURL: async () => {
+      await preferences.load();
+      return Linking.getInitialURL();
+    },
+  }));
+  const palette = paletteFor(false);
   const syncVisible = () => {
     if (!navigationRef.isReady()) return;
     const screen = navigationRef.getCurrentRoute();
     if (screen?.name === 'Home') {
       stations.own(preferences.get().cards.filter(catalogue.has).map(card => card.stationId));
-    } else if (screen?.name === 'Departures' || screen?.name === 'FirstSaveOffer') {
+    } else if ((screen?.name === 'Departures' && !(screen.params as Routes['Departures']).guided) || screen?.name === 'FirstSaveOffer') {
       const selection = (screen.params as Routes['Departures']).selection;
       stations.own(catalogue.has(selection) ? [selection.stationId] : []);
     } else {
@@ -78,8 +83,8 @@ export function App() {
   }, [catalogue, preferences, stations, synthetic]);
 
   useEffect(() => {
-    Appearance.setColorScheme(interfaceTheme ?? 'unspecified');
-  }, [interfaceTheme]);
+    Appearance.setColorScheme('dark');
+  }, []);
 
   useEffect(() => {
     const widgetEnabled = (process.env.EXPO_PUBLIC_NEXTBRANCH_WIDGET_PROTOTYPE === '1' && __DEV__)
@@ -94,16 +99,14 @@ export function App() {
     }
   }, [runtime]);
 
-  const systemTheme = light ? DefaultTheme : DarkTheme;
   return <SafeAreaProvider>
     <Theme.Provider value={palette}>
       <Runtime.Provider value={runtime}>
         <SafeAreaView style={{ flex: 1, backgroundColor: palette.surface }}>
-          <StatusBar barStyle={light ? 'dark-content' : 'light-content'} />
-          <ReducedMotion.Provider value={reducedMotion}>
-            <NavigationContainer ref={navigationRef} linking={mockPlan ? plansLinking : undefined}
+          <StatusBar barStyle="light-content" />
+            <NavigationContainer ref={navigationRef} linking={mockPlan ? linking : undefined}
               onReady={syncVisible} onStateChange={syncVisible}
-              theme={{ ...systemTheme, colors: { ...systemTheme.colors, background: palette.bg, card: palette.surface,
+              theme={{ ...DarkTheme, colors: { ...DarkTheme.colors, background: palette.bg, card: palette.surface,
                 text: palette.fg, border: palette.border } }}>
               <Stack.Navigator initialRouteName="Home" screenOptions={{
                 headerShown: false,
@@ -120,13 +123,12 @@ export function App() {
                 {mockPlan && <Stack.Screen name="Plans" component={PlansScreen} />}
                 {mockPlan && <Stack.Screen name="WidgetSetup" component={WidgetSetupScreen} />}
                 {mockPlan && <Stack.Screen name="FirstSaveOffer" component={FirstSaveOfferScreen}
-                  options={{ presentation: 'formSheet', sheetAllowedDetents: [0.94], sheetGrabberVisible: true }} />}
+                  options={{ presentation: 'formSheet', sheetAllowedDetents: [0.94], gestureEnabled: false }} />}
                 <Stack.Screen name="About" component={AboutScreen} />
                 <Stack.Screen name="Appearance" component={AppearanceScreen} />
                 <Stack.Screen name="CardDisplay" component={CardDisplayScreen} />
               </Stack.Navigator>
             </NavigationContainer>
-          </ReducedMotion.Provider>
         </SafeAreaView>
       </Runtime.Provider>
     </Theme.Provider>

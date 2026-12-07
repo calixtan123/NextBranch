@@ -5,8 +5,8 @@ import type { Selection } from './catalogue';
 export type Routes = {
   Home: undefined;
   Search: { guided: true } | undefined;
-  Picker: { stationId: string };
-  Departures: { selection: Selection };
+  Picker: { stationId: string; guided?: true };
+  Departures: { selection: Selection; guided?: true };
   PlatformDetails: { stationId: string; platformId: string };
   Manage: { replacement?: Selection; undo?: boolean } | undefined;
   Settings: undefined;

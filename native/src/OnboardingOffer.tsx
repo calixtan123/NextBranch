@@ -1,15 +1,12 @@
 /** Presents the native mock plan comparison, first-save offer and optional widget setup. */
-import { useState } from 'react';
-import { AccessibilityInfo, ScrollView, useWindowDimensions, View } from 'react-native';
-import { byId } from '../../src/lib/northern/stations';
-import { platformBoardData } from './board-model';
-import { selectionKey } from './catalogue';
+import { useRef, useState } from 'react';
+import { AccessibilityInfo, ScrollView, Switch, useWindowDimensions, View } from 'react-native';
+import { cancelMockTrialReminder, mockBillingDate, mockMonthlyPrice, mockTrialEnd, scheduleMockTrialReminder } from './mock-trial';
 import type { Screen } from './navigation';
-import { PlatformPreview, platformName } from './PlatformBoard';
-import { effectiveStyle, savedCardLimit } from './preferences';
-import { Surface, TextAction, useBoardTime, usePreferences, useRuntime } from './screen-context';
-import { Action, Label, Result, ui, usePalette } from './theme';
-import { WidgetSetupAnimation, type WidgetSetupNavigation } from './WidgetSetupAnimation';
+import { savedCardLimit } from './preferences';
+import { Surface, TextAction, usePreferences, useRuntime } from './screen-context';
+import { Action, Icon, Label, Result, ui, usePalette } from './theme';
+import { WidgetSetupAnimation } from './WidgetSetupAnimation';
 
 const benefits = [
   ['In-app departures', 'Included', 'Included'],
@@ -20,7 +17,7 @@ const benefits = [
 
 const prices = [
   ['Annual', '£8.99 per year'],
-  ['Monthly', '£1.49 per month'],
+  ['Monthly', mockMonthlyPrice],
 ] as const;
 
 /** Shows the same Free and Pro entitlements wherever mock plans are offered. */
@@ -63,60 +60,108 @@ export function MockPurchase({ onActivate }: { onActivate: () => void }) {
 }
 
 /** Offers skippable, on-device instructions for adding the real Home Screen widget. */
-export function WidgetSetup({ navigation, onDone }: { navigation: WidgetSetupNavigation; onDone: () => void }) {
-  return <WidgetSetupAnimation navigation={navigation} onDone={onDone} testID="widget-setup-lesson" />;
+export function WidgetSetup({ onDone }: { onDone: () => void }) {
+  return <WidgetSetupAnimation onDone={onDone} testID="widget-setup-lesson" />;
 }
 
 /** Opens optional widget setup as a stack screen with one consistent back destination. */
 export function WidgetSetupScreen({ navigation }: Screen<'WidgetSetup'>) {
-  return <Surface title="Widget setup" onBack={navigation.goBack}>
-    <WidgetSetup navigation={navigation} onDone={navigation.goBack} />
+  return <Surface guided title="Widget setup" onBack={navigation.goBack}>
+    <WidgetSetup onDone={navigation.goBack} />
   </Surface>;
 }
 
-/** Offers mock Pro once over the departure board the rider just saved. */
-export function FirstSaveOfferScreen({ navigation, route }: Screen<'FirstSaveOffer'>) {
-  const { preferences, stations, discovery } = useRuntime();
-  const { cards, mockPlan, mode, warning } = usePreferences();
-  const now = useBoardTime();
+/** Explains the simulated monthly trial after the rider saves their first platform. */
+export function FirstSaveOfferScreen({ navigation }: Screen<'FirstSaveOffer'>) {
+  const { preferences } = useRuntime();
+  const { mockPlan, warning } = usePreferences();
   const colors = usePalette();
-  const { selection } = route.params;
-  const station = discovery?.catalogue?.stationsByAnyId.get(selection.stationId);
-  const saved = cards.find(card => selectionKey(card) === selectionKey(selection));
-  const stationName = station?.station_name ?? byId.get(selection.stationId)?.name ?? selection.stationId;
-  const { rows, status, caveats } = platformBoardData(
-    selection, station, stations.get(selection.stationId), now, stations.isOnline(), stations.isRateLimited(), 3,
-  );
-  const previewRows = status.tone === 'success' ? rows.slice(0, 2).map(row => ({
-    destination: row.identity, countdown: row.countdown,
-  })) : [];
-  const activate = () => {
-    preferences.setMockPlan('pro');
-    AccessibilityInfo.announceForAccessibility('Pro is active');
+  const [remind, setRemind] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [message, setMessage] = useState('');
+  const busy = useRef(false);
+  const [offeredDate, setOfferedDate] = useState(() => mockBillingDate(mockTrialEnd(Date.now())));
+  const finish = () => { if (!busy.current) navigation.popToTop(); };
+  const start = async () => {
+    if (busy.current) return;
+    const endsAt = mockTrialEnd(Date.now());
+    const billingDate = mockBillingDate(endsAt);
+    if (billingDate !== offeredDate) {
+      setOfferedDate(billingDate);
+      setMessage('The billing date has changed. Review it before starting.');
+      return;
+    }
+    busy.current = true;
+    setStarting(true);
+    setMessage('');
+    try {
+      if (!preferences.startMockTrial(endsAt)) {
+        setMessage('Could not start the simulated trial. Try again or continue with Free.');
+        return;
+      }
+      if (remind) {
+        try {
+          const scheduled = await scheduleMockTrialReminder(endsAt);
+          if (!scheduled) setMessage('Reminder off. You can allow notifications in iPhone Settings.');
+          else if (preferences.get().mockTrialEndsAt !== endsAt) await cancelMockTrialReminder();
+          else setMessage('Reminder set for one day before the trial ends.');
+        } catch {
+          setMessage('The trial is active. The reminder could not be scheduled.');
+        }
+      }
+      AccessibilityInfo.announceForAccessibility('Your simulated Pro trial is active');
+    } finally {
+      busy.current = false;
+      setStarting(false);
+    }
   };
-  // The native form sheet sizes its scroll view to the full sheet. Pin the
-  // dismissal action in the header of that scroll view.
-  return <ScrollView style={{ flex: 1, backgroundColor: colors.bg }}
-    contentInsetAdjustmentBehavior="automatic" stickyHeaderIndices={[0]}>
+  return <ScrollView style={{ flex: 1, backgroundColor: colors.surface }}
+    contentInsetAdjustmentBehavior="automatic" contentContainerStyle={{ flexGrow: 1 }} stickyHeaderIndices={[0]}>
     <View style={{ backgroundColor: colors.surface, borderBottomColor: colors.border, borderBottomWidth: 1 }}>
-      <View style={[ui.row, { minHeight: 52, paddingHorizontal: 15, gap: 4 }]}>
-        <Label size={18} bold accessibilityRole="header" style={[ui.flex, { paddingVertical: 6 }]}>NextBranch Pro</Label>
-        <View style={{ maxWidth: '60%' }}>
-          <TextAction label={mockPlan === 'pro' ? 'Close' : 'Continue with Free'} onPress={navigation.goBack} />
-        </View>
+      <View style={[ui.row, { minHeight: 56, paddingHorizontal: 16, gap: 8 }]}>
+        <Label size={18} bold accessibilityRole="header" style={[ui.flex, { paddingVertical: 8 }]}>NextBranch Pro</Label>
+        {mockPlan !== 'pro' && <View style={{ maxWidth: '60%' }}>
+          <TextAction label="Continue with Free" disabled={starting} onPress={finish} />
+        </View>}
       </View>
     </View>
-    <View style={[ui.body, { gap: 12, width: '100%', maxWidth: 600, alignSelf: 'center' }]}>
+    <View style={[ui.body, { gap: 16, paddingHorizontal: 16, paddingTop: 16, paddingBottom: 16, width: '100%', maxWidth: 600, alignSelf: 'center' }]}>
       {warning && <Label tone="warning">{warning}</Label>}
-      {mockPlan === 'pro' ? <WidgetSetup navigation={navigation} onDone={navigation.goBack} /> : <>
+      {mockPlan === 'pro' ? <>
+        <Label tone="success" bold>Simulated trial active</Label>
+        {message !== '' && <Label accessibilityRole="alert">{message}</Label>}
+        <WidgetSetup onDone={finish} />
+      </> : <>
         <Label tone="success" bold>Platform saved</Label>
-        <Label size={25} bold accessibilityRole="header">Your next train on your Home Screen</Label>
-        <PlatformPreview label="Saved departure board" station={stationName} platform={platformName(selection)}
-          style={effectiveStyle(mode, saved)} rows={previewRows}
-          emptyMessage={status.tone === 'success' ? undefined : status.label} />
-        {caveats.length > 0 && <Label tone="dim" size={13}>{caveats.join('\n')}</Label>}
-        <PlanComparison />
-        <MockPurchase onActivate={activate} />
+        <Label size={32} bold accessibilityRole="header" style={{ fontWeight: '800', letterSpacing: -1 }}>Try all of Pro free for 7 days.</Label>
+        <View style={{ gap: 8 }}>
+          {[
+            'See departures on your Home Screen.',
+            'Keep up to seven platforms handy.',
+            'Browse without ads.',
+          ].map(benefit =>
+            <View key={benefit} style={[ui.row, { gap: 8 }]}>
+              <Icon name="check" tone="selected" size={16} />
+              <Label style={ui.flex}>{benefit}</Label>
+            </View>)}
+        </View>
+        <View style={{ padding: 16, gap: 16, borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.bg }}>
+          <View style={{ gap: 8 }}>
+            <Label bold>Today · Start 7 days free</Label>
+          </View>
+          <View style={{ gap: 8 }}>
+            <Label bold>{offeredDate}</Label>
+            <Label size={14} tone="dim">{`First payment: ${mockMonthlyPrice}. Renews monthly until cancelled.`}</Label>
+          </View>
+        </View>
+        <View style={[ui.row, { minHeight: 48, gap: 8 }]}>
+          <Label style={ui.flex}>Remind me one day before</Label>
+          <Switch accessibilityLabel="Remind me one day before" accessibilityRole="switch"
+            value={remind} onValueChange={setRemind} disabled={starting} />
+        </View>
+        <Label size={13} tone="dim">TestFlight simulation. No real charges. To cancel, switch to Free in Settings → Plans.</Label>
+        {message !== '' && <Label tone="warning" accessibilityRole="alert">{message}</Label>}
+        <Action primary fullWidth disabled={starting} onPress={start}>Start my free Pro trial</Action>
       </>}
     </View>
   </ScrollView>;

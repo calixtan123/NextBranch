@@ -1,173 +1,95 @@
-/** Teaches Saved Platforms setup with real iPhone captures and optional local playback. */
-import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from 'react';
-import { AccessibilityInfo, AppState, Image, Text, View, type ImageSourcePropType } from 'react-native';
-import addWidget from '../assets/widget-guide/add-widget.png';
-import findNextBranch from '../assets/widget-guide/find-nextbranch.png';
-import finishSetup from '../assets/widget-guide/finish-setup.png';
+/** Walks riders through adding the Saved Platforms widget to their iPhone. */
+import { useState, type ReactNode } from 'react';
+import { AccessibilityInfo, Image, Pressable, Text, View, type ImageSourcePropType } from 'react-native';
+import appIcon from '../assets/icon.png';
 import homeEdit from '../assets/widget-guide/home-edit.png';
-import homeResult from '../assets/widget-guide/home-result.png';
-import { TextAction } from './screen-context';
-import { Action, Label, ui, usePalette } from './theme';
-
-/** A null value means iOS has not supplied its current Reduce Motion preference. */
-export const ReducedMotion = createContext<boolean | null>(null);
-ReducedMotion.displayName = 'ReducedMotion';
-
-export type WidgetSetupNavigation = {
-  isFocused: () => boolean;
-  addListener: (event: 'focus' | 'blur', listener: () => void) => () => void;
-};
+import savedWidget from '../assets/widget-guide/saved-platforms-dark.png';
+import { Action, Icon, Label, usePalette } from './theme';
 
 const emphasis = { fontWeight: '600' } as const;
 const pages: ReadonlyArray<{
   title: string;
-  instruction: () => ReactNode;
-  image: ImageSourcePropType;
-  imageRatio?: number;
-  demoCaption?: string;
+  instruction?: () => ReactNode;
+  image?: ImageSourcePropType;
+  visual?: 'search' | 'gallery' | 'home';
 }> = [
   {
     title: 'Saved Platforms on your Home Screen',
-    instruction: () => 'See upcoming departures from the platforms you save in NextBranch.',
-    image: homeResult,
+    instruction: () => <>Add this widget to see departures without opening NextBranch.</>,
   },
   {
     title: 'Open the widget gallery',
     instruction: () => <>On your iPhone Home Screen, <Text style={emphasis}>touch and hold</Text> an empty area until the apps jiggle.
       Tap <Text style={emphasis}>Edit</Text> (the paintbrush on some iPhones) in the top-left, then tap <Text style={emphasis}>Add Widget</Text>.</>,
     image: homeEdit,
-    demoCaption: 'Touch and hold an empty area. Tap Edit, then Add Widget.',
   },
   {
     title: 'Find NextBranch',
     instruction: () => <>Search for <Text style={emphasis}>NextBranch</Text> and tap the result to open Saved Platforms.</>,
-    image: findNextBranch,
-    demoCaption: 'Search for NextBranch and tap the result.',
+    visual: 'search',
   },
   {
     title: 'Add Saved Platforms',
+    visual: 'gallery',
     instruction: () => <>Swipe to <Text style={emphasis}>Medium</Text> or <Text style={emphasis}>Large</Text>.
       Tap <Text style={emphasis}>Add Widget</Text> at the bottom.</>,
-    image: addWidget,
-    imageRatio: 1.5,
-    demoCaption: 'Swipe to choose a size, then tap Add Widget.',
   },
   {
     title: 'Finish on your Home Screen',
+    visual: 'home',
     instruction: () => <>Tap the <Text style={emphasis}>checkmark</Text> or <Text style={emphasis}>Done</Text> in the top-right corner.
       Your saved departures are now on your Home Screen.</>,
-    image: finishSetup,
-    imageRatio: 1.5,
-    demoCaption: 'Tap the checkmark or Done in the top-right.',
   },
 ];
 
 const stepCount = pages.length - 1;
-const demoFrameDurationMs = 2400;
 
-/** Shows one setup instruction at a time and plays the screenshots only on request. */
-export function WidgetSetupAnimation({ navigation, onDone, testID }: {
-  navigation: WidgetSetupNavigation; onDone: () => void; testID?: string;
-}) {
+/** Presents a manual step-by-step guide with a centered, dark widget example. */
+export function WidgetSetupAnimation({ onDone, testID }: { onDone: () => void; testID?: string }) {
+  const [index, setIndex] = useState(0);
+  const page = pages[index];
   const colors = usePalette();
-  const reducedMotion = useContext(ReducedMotion);
-  const [pageIndex, setPageIndex] = useState(0);
-  const [focused, setFocused] = useState(navigation.isFocused());
-  const [appState, setAppState] = useState(AppState.currentState);
-  const [demoPlaying, setDemoPlaying] = useState(false);
-  const [hasPlayed, setHasPlayed] = useState(false);
-  const [demoFrame, setDemoFrame] = useState(1);
-  const canPlay = pageIndex === 0 && reducedMotion === false && focused && appState === 'active';
-
-  useLayoutEffect(() => {
-    const focus = navigation.addListener('focus', () => setFocused(true));
-    const blur = navigation.addListener('blur', () => {
-      setFocused(false);
-      setDemoPlaying(false);
-    });
-    const syncAppState = (state: typeof AppState.currentState) => {
-      setAppState(state);
-      if (state !== 'active') setDemoPlaying(false);
-    };
-    const foreground = AppState.addEventListener('change', syncAppState);
-    setFocused(navigation.isFocused());
-    syncAppState(AppState.currentState);
-    return () => {
-      focus();
-      blur();
-      foreground.remove();
-    };
-  }, [navigation]);
-
-  useLayoutEffect(() => {
-    if (!demoPlaying) return;
-    if (!canPlay) {
-      setDemoPlaying(false);
-      return;
-    }
-    let timer: ReturnType<typeof setTimeout>;
-    // Keep one pending frame at a time so stopping or leaving clears playback.
-    const show = (index: number) => {
-      setDemoFrame(index);
-      timer = setTimeout(() => {
-        if (index === stepCount) setDemoPlaying(false);
-        else show(index + 1);
-      }, demoFrameDurationMs);
-    };
-    show(1);
-    return () => clearTimeout(timer);
-  }, [canPlay, demoPlaying]);
-
-  const playing = canPlay && demoPlaying;
-  const page = pages[pageIndex];
-  const picture = playing ? pages[demoFrame] : page;
-  const changePage = (index: number) => {
-    setDemoPlaying(false);
-    setPageIndex(index);
-    const prefix = index === 0 ? '' : `Step ${index} of ${stepCount}. `;
-    AccessibilityInfo.announceForAccessibility(prefix + pages[index].title);
+  const changePage = (next: number) => {
+    setIndex(next);
+    AccessibilityInfo.announceForAccessibility(pages[next].title);
   };
-  const leave = () => {
-    setDemoPlaying(false);
-    onDone();
-  };
-  const startDemo = () => {
-    setDemoFrame(1);
-    setHasPlayed(true);
-    setDemoPlaying(true);
-  };
-
   return <View testID={testID} style={{ gap: 16, width: '100%', maxWidth: 520, alignSelf: 'center' }}>
-    <View style={{ gap: 6 }}>
-      {pageIndex > 0 && <Label tone="dim" size={14} bold>{`Step ${pageIndex} of ${stepCount}`}</Label>}
+    <View style={{ gap: 8 }}>
+      {index > 0 && <Label tone="dim" size={14}>{`Step ${index} of ${stepCount}`}</Label>}
       <Label size={25} bold accessibilityRole="header">{page.title}</Label>
-      <Label size={17} testID="widget-setup-instruction">{page.instruction()}</Label>
+      {page.instruction && <Label size={17}>{page.instruction()}</Label>}
     </View>
-
-    <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{
-      borderRadius: 12, overflow: 'hidden', backgroundColor: colors.surface,
-    }}>
-      {/* The frame controls the layout because bundled images supply their own default dimensions. */}
-      <View style={{ width: '100%', aspectRatio: playing ? 1.5 : page.imageRatio ?? 2 }}>
-        <Image testID="widget-setup-image" source={picture.image} accessible={false}
-          resizeMode="contain" style={{ width: '100%', height: '100%' }} />
-      </View>
-      {playing && <Label size={15} style={{ paddingHorizontal: 12, paddingVertical: 8 }}>
-        {picture.demoCaption}
-      </Label>}
-    </View>
-
-    <View style={[ui.wrap, { justifyContent: 'space-between' }]}>
-      <View style={ui.wrap}>
-        {pageIndex === 0
-          ? <TextAction label="Later" onPress={leave} />
-          : <TextAction label="Back" onPress={() => changePage(pageIndex - 1)} />}
-        {canPlay && <TextAction label={playing ? 'Stop demo' : hasPlayed ? 'Replay demo' : 'Play demo'}
-          onPress={playing ? () => setDemoPlaying(false) : startDemo} />}
-      </View>
-      {pageIndex === stepCount
-        ? <Action primary onPress={leave}>Done</Action>
-        : <Action primary onPress={() => changePage(pageIndex + 1)}>Next</Action>}
+    {page.image ? <Image testID="widget-setup-image" source={page.image} accessible={false}
+      resizeMode="contain" style={{ width: '100%', height: undefined, aspectRatio: 2, alignSelf: 'center', borderRadius: 12 }} />
+       : page.visual === 'search' ? <View style={{ padding: 16, gap: 16, backgroundColor: colors.bg, borderRadius: 16 }}>
+        <View style={{ backgroundColor: colors.surface, borderRadius: 16, flexDirection: 'row', padding: 8, gap: 8, alignItems: 'center' }}>
+          <Icon name="search" tone="dim" /><Label>NextBranch</Label>
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <Image source={appIcon} style={{ width: 40, height: 40, borderRadius: 8 }} /><Label bold>NextBranch</Label>
+        </View>
+      </View> : <View style={{ padding: page.visual ? 16 : 0, gap: 16, backgroundColor: colors.bg, borderRadius: 16 }}>
+        {page.visual === 'home' && <View style={{ alignSelf: 'flex-end', backgroundColor: colors.surface, paddingVertical: 8, paddingHorizontal: 16, borderRadius: 24 }}>
+          <Icon name="check" />
+        </View>}
+        <Image testID="widget-preview" source={savedWidget} accessible accessibilityRole="image"
+          accessibilityLabel="Example Saved Platforms widget showing Camden Town departures"
+          resizeMode="contain" style={{ width: '100%', maxWidth: 364, height: undefined, aspectRatio: 364 / 170, alignSelf: 'center' }} />
+        {page.visual === 'gallery' && <View style={{ gap: 8, alignItems: 'center' }}>
+          <Label tone="dim" size={13}>Medium  •  ○</Label>
+          <View style={{ backgroundColor: colors.surface, width: '100%', padding: 8, alignItems: 'center', borderRadius: 24 }}>
+            <Label tone="selected" bold>⊕ Add Widget</Label>
+          </View>
+        </View>}
+      </View>}
+    <View style={{ alignItems: 'center', gap: 8 }}>
+      <Action primary fullWidth onPress={index === stepCount ? onDone : () => changePage(index + 1)}>
+        {index === stepCount ? 'Done' : index === 0 ? 'Set up my widget' : 'Next'}
+      </Action>
+      <Pressable accessibilityRole="button" onPress={index === 0 ? onDone : () => changePage(index - 1)}
+        style={{ minHeight: 48, paddingHorizontal: 16, justifyContent: 'center' }}>
+        <Label size={13} tone="dim">{index === 0 ? 'I’ll set it up later' : 'Back'}</Label>
+      </Pressable>
     </View>
   </View>;
 }
