@@ -4,13 +4,15 @@ import type { Selection } from './catalogue';
 
 export type Routes = {
   Home: undefined;
-  Search: undefined;
-  Picker: { stationId: string };
-  Departures: { selection: Selection };
+  Search: { guided: true } | undefined;
+  Picker: { stationId: string; guided?: true };
+  Departures: { selection: Selection; guided?: true };
   PlatformDetails: { stationId: string; platformId: string };
   Manage: { replacement?: Selection; undo?: boolean } | undefined;
   Settings: undefined;
   Plans: { pendingSave?: Selection } | undefined;
+  FirstSaveOffer: { selection: Selection };
+  WidgetSetup: undefined;
   About: undefined;
   Appearance: undefined;
   CardDisplay: { cardKey: string };

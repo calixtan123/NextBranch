@@ -238,15 +238,11 @@ private struct SavedProvider: TimelineProvider {
 
 @available(iOS 17.0, *)
 private struct SavedPlatformView: View {
-  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.widgetFamily) private var widgetFamily
   var entry: SavedEntry
 
-  private var dark: Bool {
-    entry.board?.interfaceTheme.map { $0 == "dark" } ?? (colorScheme == .dark)
-  }
-  private var foreground: Color { Color(boardHex: dark ? "#ECEDEF" : "#222528") }
-  private var secondary: Color { Color(boardHex: dark ? "#929398" : "#60646B") }
+  private var foreground: Color { Color(boardHex: "#ECEDEF") }
+  private var secondary: Color { Color(boardHex: "#929398") }
 
   private var fresh: Bool {
     // WidgetKit can render a future timeline entry before displaying it.
@@ -285,7 +281,7 @@ private struct SavedPlatformView: View {
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
-    .containerBackground(Color(boardHex: dark ? "#171719" : "#FFFFFF"), for: .widget)
+    .containerBackground(Color(boardHex: "#171719"), for: .widget)
     .widgetURL(locked ? WidgetPreferences.plansURL : nil)
     .privacySensitive()
   }
@@ -363,7 +359,7 @@ private struct SavedPlatformView: View {
   private var footer: some View {
     HStack(spacing: 0) {
       Circle()
-        .fill(Color(boardHex: fresh ? (dark ? "#6BCC8B" : "#247A40") : (dark ? "#F2AC48" : "#9A6207")))
+        .fill(Color(boardHex: fresh ? ("#6BCC8B") : ("#F2AC48")))
         .frame(width: 8, height: 8)
         .frame(width: 44, height: 44)
         .accessibilityElement(children: .ignore)
@@ -398,7 +394,7 @@ private struct SavedPlatformView: View {
     Image(systemName: image)
       .font(.system(size: compact ? 11 : 13, weight: .semibold))
       .frame(width: compact ? 26 : 36, height: compact ? 24 : 34)
-      .background(dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055),
+      .background(Color.white.opacity(0.08),
                   in: RoundedRectangle(cornerRadius: compact ? 6 : 8))
       .frame(width: 44, height: 44)
       .contentShape(Rectangle())

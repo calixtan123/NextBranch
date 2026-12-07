@@ -94,6 +94,27 @@ it('shows empty, no-match, missing-catalogue and canonical recent names through 
   expect(text(render())).toContain('Station catalogue is unavailable');
 });
 
+it('keeps search history out of first-run setup and carries setup into the platform picker', () => {
+  hooks.preferences.mockReturnValue({ recent: ['HUBKWG'], mode: 'amber', cards: [] });
+  const nav = navigation();
+  const render = () => SearchScreen({ navigation: nav, route: { params: { guided: true } } } as unknown as Screen<'Search'>);
+  expect(text(render())).not.toMatch(/recent searches|Kew Gardens/i);
+  hooks.query = 'Kew Gardens';
+  nodes(render()).find(node => node.props.title === 'Kew Gardens')!.props.onPress();
+  expect(nav.navigate).toHaveBeenCalledWith('Picker', { stationId: 'HUBKWG', guided: true });
+});
+
+it('offers a Tube station example after an unmatched guided search', () => {
+  hooks.query = 'xyz no station';
+  const guided = (params?: { guided: true }) =>
+    SearchScreen({ navigation: navigation(), route: { params } } as unknown as Screen<'Search'>);
+
+  expect(text(guided({ guided: true }))).toContain('Camden Town');
+  expect(text(guided())).toContain('No stations found. Try another search.');
+  nodes(guided({ guided: true })).find(node => node.props.label === 'Clear station search')!.props.onPress();
+  expect(hooks.setQuery).toHaveBeenLastCalledWith('');
+});
+
 it.each([
   ['Bank', 'HUBBAN', 'HUBBAN-Plat09-EB-dlr', '9', 'Eastbound', ''],
   ['Lewisham', 'HUBLEW', 'HUBLEW-Plat06-NB-dlr', '6', 'Northbound', 'Towards Canary Wharf'],

@@ -24,7 +24,7 @@ it('atomically rejects duplicate and unreviewed saves and replaces only the conf
   expect(owner.save(c)).toBe('saved');
   expect(owner.save(d)).toBe('full');
   expect(owner.save(selection(camden, '99'))).toBe('invalid');
-  expect(owner.replace(selectionKey(b), d)).toBe(true);
+  expect(owner.replace(selectionKey(b), d)).toBe('saved');
   expect(owner.replace(selectionKey(b), b)).toBe(false);
   expect(keys(owner.get().cards)).toEqual(keys([a, d, c]));
 });
@@ -178,7 +178,8 @@ it.each(['{broken', 'null', '[]', '42', '"text"', '{"version":1}', '{"version":0
     expect(owner.get()).toMatchObject({ ready: true, cards: [], mode: 'amber', recent: [], warning: expect.stringContaining('reset') });
     await owner.flush();
     expect(storage.setItem).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(storage.setItem.mock.lastCall![1])).toEqual({ version: 1, cards: [], mode: 'amber', recent: [] });
+    expect(JSON.parse(storage.setItem.mock.lastCall![1])).toEqual({ version: 1, cards: [], mode: 'amber', recent: [],
+      welcomeDismissed: true, firstSaveCompleted: true });
     expect(owner.get().warning).toContain('reset');
     expect(owner.save(a)).toBe('saved');
     owner.setMode('modern');
@@ -197,7 +198,8 @@ it('salvages valid current-version fields and records while repairing corrupt fi
   await owner.load();
   await owner.flush();
   expect(owner.get()).toMatchObject({ cards: [a, { ...b, style: 'modern' }], mode: 'amber', recent: [camden, colindale], interfaceTheme: 'dark', warning: expect.stringContaining('reset') });
-  expect(JSON.parse(storage.setItem.mock.lastCall![1])).toEqual({ version: 1, cards: [a, { ...b, style: 'modern' }], mode: 'amber', recent: [camden, colindale], interfaceTheme: 'dark' });
+  expect(JSON.parse(storage.setItem.mock.lastCall![1])).toEqual({ version: 1, cards: [a, { ...b, style: 'modern' }], mode: 'amber',
+    recent: [camden, colindale], interfaceTheme: 'dark', welcomeDismissed: true, firstSaveCompleted: true });
 });
 
 it.each([{ cards: {}, mode: 'custom', recent: [] }, { cards: [a], mode: 'modern', recent: {} }])(
@@ -273,10 +275,10 @@ it('queues a delayed recovery snapshot before rapid saves and keeps each snapsho
   finishReset();
   await owner.flush();
   expect(storage.setItem.mock.calls.map(call => JSON.parse(call[1]))).toEqual([
-    { version: 1, cards: [], mode: 'amber', recent: [] },
-    { version: 1, cards: [a], mode: 'amber', recent: [] },
-    { version: 1, cards: [a], mode: 'modern', recent: [] },
-    { version: 1, cards: [a, b], mode: 'modern', recent: [] },
+    { version: 1, cards: [], mode: 'amber', recent: [], welcomeDismissed: true, firstSaveCompleted: true },
+    { version: 1, cards: [a], mode: 'amber', recent: [], welcomeDismissed: true, firstSaveCompleted: true },
+    { version: 1, cards: [a], mode: 'modern', recent: [], welcomeDismissed: true, firstSaveCompleted: true },
+    { version: 1, cards: [a, b], mode: 'modern', recent: [], welcomeDismissed: true, firstSaveCompleted: true },
   ]);
   expect(owner.get().warning).toBeNull();
 });
@@ -334,6 +336,7 @@ it('copies legacy preferences into the isolated Free namespace, preserving the t
   expect(storage.setItem.mock.calls.map(([key]) => key)).toEqual([mockKey]);
   expect(JSON.parse((await storage.getItem(mockKey))!)).toEqual({
     ...JSON.parse(legacy), cards: [a, b], mockPlan: 'free', pausedCards: [{ ...c, style: 'modern' }],
+    welcomeDismissed: true, firstSaveCompleted: true,
   });
 
   const standard = createPreferences(storage, mockCatalogue);
@@ -398,7 +401,7 @@ it('enforces active replacement and undo limits while leaving the paused collect
   expect(owner.save(mockCatalogueCards[4])).toBe('full');
   expect(owner.replace(selectionKey(c), mockCatalogueCards[4])).toBe(false);
   expect(owner.replace(selectionKey(a), c)).toBe(false);
-  expect(owner.replace(selectionKey(a), mockCatalogueCards[4])).toBe(true);
+  expect(owner.replace(selectionKey(a), mockCatalogueCards[4])).toBe('saved');
   owner.remove(selectionKey(b));
   expect(owner.save(mockCatalogueCards[5])).toBe('saved');
   expect(owner.undo()).toBe('full');
@@ -407,4 +410,269 @@ it('enforces active replacement and undo limits while leaving the paused collect
   expect(keys(owner.get().cards)).toEqual(keys([mockCatalogueCards[4], b]));
   expect(owner.get().cards[1].style).toBe('modern');
   expect(keys(owner.get().pausedCards)).toEqual(keys([c, d]));
+});
+
+it('loads an older skipped welcome without treating setup as complete', async () => {
+  const storage = localStorage({ [mockKey]: JSON.stringify({ version: 1, mockPlan: 'free', cards: [],
+    pausedCards: [], mode: 'amber', recent: [], welcomeDismissed: true, firstSaveCompleted: false }) });
+  const owner = mockOwner(storage);
+  await owner.load();
+
+  expect(owner.get()).toMatchObject({ ready: true, firstSaveCompleted: false, cards: [] });
+  expect(owner.save(a)).toBe('saved-with-offer');
+  await owner.flush();
+  expect(JSON.parse((await storage.getItem(mockKey))!)).toMatchObject({ firstSaveCompleted: true, cards: [a] });
+});
+
+it('persists the mock trial with the Pro entitlement and clears it when switching to Free', async () => {
+  const storage = localStorage();
+  const owner = mockOwner(storage);
+  await owner.load();
+  const endsAt = Date.now() + 7 * 24 * 60 * 60 * 1_000;
+
+  expect(owner.startMockTrial(endsAt)).toBe(false);
+  owner.save(a);
+  expect(owner.startMockTrial(Number.NaN)).toBe(false);
+  expect(owner.startMockTrial(endsAt)).toBe(true);
+  expect(owner.startMockTrial(endsAt + 1_000)).toBe(false);
+  await owner.flush();
+
+  const resumed = mockOwner(storage);
+  await resumed.load();
+  expect(resumed.get()).toMatchObject({ mockPlan: 'pro', mockTrialEndsAt: endsAt, cards: [a] });
+  resumed.setMockPlan('free');
+  expect(resumed.get()).toMatchObject({ mockPlan: 'free', mockTrialEndsAt: undefined, cards: [a] });
+  await resumed.flush();
+  const cancelled = mockOwner(storage);
+  await cancelled.load();
+  expect(cancelled.get().mockTrialEndsAt).toBeUndefined();
+});
+
+it('consumes the offer once despite a stale double save, plan switches and removal of all cards', async () => {
+  const storage = localStorage();
+  const owner = mockOwner(storage);
+  await owner.load();
+
+  expect(owner.save(selection(camden, '99'))).toBe('invalid');
+  expect(owner.get().firstSaveCompleted).toBe(false);
+  expect(owner.save(a)).toBe('saved-with-offer');
+  expect(owner.save(a)).toBe('duplicate');
+  expect(owner.save(b)).toBe('saved');
+  expect(owner.save(c)).toBe('full');
+  owner.setMockPlan('pro');
+  owner.setMockPlan('free');
+  owner.remove(selectionKey(a));
+  owner.remove(selectionKey(b));
+  await owner.flush();
+
+  const resumed = mockOwner(storage);
+  await resumed.load();
+  expect(resumed.get()).toMatchObject({ welcomeDismissed: true, firstSaveCompleted: true, cards: [] });
+  expect(resumed.save(c)).toBe('saved');
+});
+
+it('clears active and paused cards and replays the first-save offer after relaunch', async () => {
+  const storage = localStorage();
+  const owner = mockOwner(storage);
+  await owner.load();
+  owner.setMockPlan('pro');
+  for (const card of [a, b, c]) owner.save(card);
+  owner.setStyle(selectionKey(c), 'modern');
+  owner.setMockPlan('free');
+
+  expect(await owner.resetOnboarding()).toBe(true);
+  const resumed = mockOwner(storage);
+  await resumed.load();
+
+  expect(resumed.get()).toMatchObject({ mockPlan: 'free', cards: [], pausedCards: [],
+    welcomeDismissed: false, firstSaveCompleted: false });
+  expect(resumed.save(selection(camden, '99'))).toBe('invalid');
+  expect(resumed.save(c)).toBe('saved-with-offer');
+  expect(resumed.save(c)).toBe('duplicate');
+  expect(resumed.save(d)).toBe('saved');
+});
+
+it('reserves the rearmed Free offer for older reset snapshots with cards still at capacity', async () => {
+  const storage = localStorage({ [mockKey]: JSON.stringify({ version: 1, mockPlan: 'free', cards: [a, b],
+    pausedCards: [c], mode: 'amber', recent: [], welcomeDismissed: false, firstSaveCompleted: false }) });
+  const owner = mockOwner(storage);
+  await owner.load();
+  owner.remove(selectionKey(a));
+  expect(owner.undo()).toBe('restored');
+  expect(owner.activatePaused(selectionKey(c), selectionKey(a))).toBe(true);
+
+  expect(owner.replace(selectionKey(a), d)).toBe(false);
+  expect(owner.replace(selectionKey(c), selection(camden, '99'))).toBe(false);
+  expect(owner.replace(selectionKey(c), a)).toBe(false);
+  expect(owner.save(d)).toBe('full');
+  expect(owner.get()).toMatchObject({ cards: [c, b], pausedCards: [a], firstSaveCompleted: false });
+
+  expect(owner.replace(selectionKey(c), d)).toBe('saved-with-offer');
+  await owner.flush();
+  const resumed = mockOwner(storage);
+  await resumed.load();
+  expect(resumed.get()).toMatchObject({ cards: [d, b], pausedCards: [a], firstSaveCompleted: true });
+  expect(resumed.replace(selectionKey(d), c)).toBe('saved');
+});
+
+it('restores first-launch plan and appearance and clears recents and Undo', async () => {
+  const storage = localStorage();
+  const owner = mockOwner(storage);
+  await owner.load();
+  const firstLaunch = owner.get();
+  owner.setMockPlan('pro');
+  owner.save(a);
+  owner.save(b);
+  owner.setStyle(selectionKey(a), 'modern');
+  owner.setInterfaceTheme('dark');
+  owner.selectStation(camden);
+  owner.remove(selectionKey(b));
+
+  expect(await owner.resetOnboarding()).toBe(true);
+
+  expect(owner.get()).toEqual(firstLaunch);
+  expect(owner.undo()).toBe('expired');
+  await owner.flush();
+  const resumed = mockOwner(storage);
+  await resumed.load();
+  expect(resumed.get()).toMatchObject(firstLaunch);
+  expect(resumed.get().interfaceTheme).toBeUndefined();
+  expect(resumed.save(c)).toBe('saved-with-offer');
+});
+
+it('allows onboarding reset only after loading an isolated mock-plan session', async () => {
+  const storage = localStorage();
+  const standard = createPreferences(storage, mockCatalogue);
+  await standard.load();
+  standard.save(a);
+  await standard.flush();
+  const legacy = await storage.getItem(legacyKey);
+  storage.setItem.mockClear();
+
+  expect(await standard.resetOnboarding()).toBe(false);
+  await standard.flush();
+
+  expect(standard.get()).toMatchObject({ welcomeDismissed: true, firstSaveCompleted: true });
+  expect(await storage.getItem(legacyKey)).toBe(legacy);
+  const mock = mockOwner(storage);
+  expect(await mock.resetOnboarding()).toBe(false);
+  await mock.flush();
+  expect(storage.setItem).not.toHaveBeenCalled();
+});
+
+it('keeps the current session and allows retry when writing an onboarding reset fails', async () => {
+  const storage = localStorage();
+  const owner = mockOwner(storage);
+  await owner.load();
+  owner.save(a);
+  await owner.flush();
+  storage.setItem.mockRejectedValueOnce(new Error('denied'));
+
+  expect(await owner.resetOnboarding()).toBe(false);
+
+  expect(owner.get()).toMatchObject({ cards: [a], welcomeDismissed: true, firstSaveCompleted: true,
+    warning: expect.stringContaining('Could not restart onboarding') });
+  expect(JSON.parse((await storage.getItem(mockKey))!)).toMatchObject({ cards: [a], firstSaveCompleted: true });
+  expect(await owner.resetOnboarding()).toBe(true);
+  expect(owner.get().warning).toBeNull();
+  expect(JSON.parse((await storage.getItem(mockKey))!)).toMatchObject({ welcomeDismissed: false, firstSaveCompleted: false });
+});
+
+it('discards queued changes from the old session after a durable reset', async () => {
+  const storage = localStorage();
+  const owner = mockOwner(storage);
+  await owner.load();
+  owner.save(a);
+  await owner.flush();
+  const gate = Promise.withResolvers<void>();
+  const setItem = storage.setItem.getMockImplementation()!;
+  storage.setItem.mockImplementationOnce(async (key, value) => {
+    await gate.promise;
+    await setItem(key, value);
+  });
+
+  const reset = owner.resetOnboarding();
+  owner.selectStation(camden);
+  expect(owner.get().cards).toEqual([a]);
+  gate.resolve();
+  expect(await reset).toBe(true);
+  await owner.flush();
+
+  const resumed = mockOwner(storage);
+  await resumed.load();
+  expect(resumed.get()).toMatchObject({ cards: [], recent: [], welcomeDismissed: false });
+});
+
+it('keeps first save consumed after switching from Pro to Free', async () => {
+  const owner = mockOwner(localStorage());
+  await owner.load();
+  owner.setMockPlan('pro');
+
+  expect(owner.save(a)).toBe('saved');
+  expect(owner.get().firstSaveCompleted).toBe(true);
+  owner.setMockPlan('free');
+  expect(owner.save(b)).toBe('saved');
+});
+
+it('keeps a first standard save consumed when the empty device later enables mock plans', async () => {
+  const storage = localStorage();
+  const standard = createPreferences(storage, mockCatalogue);
+  await standard.load();
+
+  expect(standard.save(a)).toBe('saved');
+  expect(standard.get().firstSaveCompleted).toBe(true);
+  standard.remove(selectionKey(a));
+  await standard.flush();
+
+  const enabled = mockOwner(storage);
+  await enabled.load();
+  expect(enabled.save(b)).toBe('saved');
+});
+
+it('bypasses prompts for a returning device with a paused-only legacy snapshot', async () => {
+  const storage = localStorage({ [mockKey]: JSON.stringify({ version: 1, mode: 'custom', recent: [],
+    cards: [], mockPlan: 'free', pausedCards: [{ ...a, style: 'modern' }] }) });
+  const owner = mockOwner(storage);
+  await owner.load();
+
+  expect(owner.get()).toMatchObject({ welcomeDismissed: true, firstSaveCompleted: true, cards: [],
+    pausedCards: [{ ...a, style: 'modern' }] });
+  expect(owner.save(b)).toBe('saved');
+  await owner.flush();
+  const resumed = mockOwner(storage);
+  await resumed.load();
+  expect(resumed.get().pausedCards).toEqual([{ ...a, style: 'modern' }]);
+});
+
+it('bypasses first run for seeded inventory and preserves an explicit reset on relaunch', async () => {
+  const storage = localStorage();
+  const seededOwner = () => createPreferences(storage, mockCatalogue, () => 0, undefined, [a, b, c],
+    undefined, undefined, { mockPlans: true });
+  const owner = seededOwner();
+  await owner.load();
+
+  expect(owner.get()).toMatchObject({ welcomeDismissed: true, firstSaveCompleted: true, cards: [a, b], pausedCards: [c] });
+  owner.remove(selectionKey(a));
+  expect(owner.save(d)).toBe('saved');
+  expect(await owner.resetOnboarding()).toBe(true);
+
+  const resumed = seededOwner();
+  await resumed.load();
+  expect(resumed.get()).toMatchObject({ welcomeDismissed: false, firstSaveCompleted: false, cards: [], pausedCards: [] });
+});
+
+it.each([
+  () => Promise.resolve('{"version":7}'),
+  () => Promise.reject(new Error('denied')),
+])('bypasses onboarding when persisted inventory cannot be read safely', async getItem => {
+  const storage = { ...localStorage(), getItem };
+  const owner = mockOwner(storage);
+
+  await owner.load();
+  expect(owner.get()).toMatchObject({ welcomeDismissed: true, firstSaveCompleted: true });
+  expect(await owner.resetOnboarding()).toBe(false);
+  expect(owner.get()).toMatchObject({ welcomeDismissed: true, firstSaveCompleted: true });
+  expect(owner.save(a)).toBe('saved');
+  await owner.flush();
+  expect(storage.setItem).not.toHaveBeenCalled();
 });

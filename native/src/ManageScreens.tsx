@@ -1,16 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Alert, Linking, PanResponder, Pressable, Switch, View } from 'react-native';
+import { AccessibilityInfo, Alert, Linking, PanResponder, Pressable, View } from 'react-native';
 import { byId } from '../../src/lib/northern/stations';
 import { selectionKey, type Selection } from './catalogue';
+import { cancelMockTrialReminder, mockBillingDate, mockMonthlyPrice } from './mock-trial';
 import type { Screen } from './navigation';
+import { MockPurchase, PlanComparison } from './OnboardingOffer';
 import { platformName } from './PlatformBoard';
 import { savedCardLimit, type Mode, type Style } from './preferences';
 import { Surface, usePreferences, useRuntime } from './screen-context';
-import { Action, Icon, IconButton, Label, Result, paletteFor, ui, usePalette } from './theme';
+import { Action, Icon, IconButton, Label, Result, ui, usePalette } from './theme';
 
 const name = (selection: Selection, discovery?: ReturnType<typeof useRuntime>['discovery']) => discovery?.catalogue?.stationsByAnyId.get(selection.stationId)?.station_name ?? byId.get(selection.stationId)?.name ?? selection.stationId;
 const identity = (selection: Selection, discovery?: ReturnType<typeof useRuntime>['discovery']) => name(selection, discovery) + ' · ' + platformName(selection);
 const textInset = { marginHorizontal: 2, marginBottom: 14 };
+
+async function removeTrialReminder() {
+  try {
+    await cancelMockTrialReminder();
+  } catch {
+    Alert.alert('Could not remove the trial reminder', 'If it appears, you can clear it from Notification Centre.');
+  }
+}
 
 function ReorderHandle({ label, first, last, drag, move }: {
   label: string; first: boolean; last: boolean; drag: (dy: number, done: boolean, cancelled?: boolean) => void;
@@ -103,8 +113,22 @@ export function ManageScreen({ navigation, route }: Screen<'Manage'>) {
       { text: 'Cancel', style: 'cancel' },
       { text: 'Replace', style: 'destructive', onPress: () => {
         const key = selectionKey(card);
-        const success = undoing ? Boolean(undoIntent && preferences.undo(key, undoIntent) === 'restored') : preferences.replace(key, replacement);
-        if (success) navigation.popToTop();
+        const result = undoing ? Boolean(undoIntent && preferences.undo(key, undoIntent) === 'restored')
+          : preferences.replace(key, replacement);
+        if (result === 'saved-with-offer') {
+          AccessibilityInfo.announceForAccessibility('Platform saved');
+          const { routes } = navigation.getState();
+          const home = routes.find(entry => entry.name === 'Home');
+          const savedKey = selectionKey(replacement);
+          const board = routes.find(entry => entry.name === 'Departures' && entry.params &&
+            'selection' in entry.params && selectionKey(entry.params.selection) === savedKey);
+          // Remove the replacement flow so every sheet exit returns to the saved board.
+          navigation.reset({ index: 2, routes: [
+            { name: 'Home', key: home?.key },
+            { name: 'Departures', key: board?.key, params: { selection: replacement } },
+            { name: 'FirstSaveOffer', params: { selection: replacement } },
+          ] });
+        } else if (result) navigation.popToTop();
         else Alert.alert('The saved platforms changed', 'Return to the platform board or manage your current selections.');
       } },
     ]);
@@ -213,24 +237,26 @@ export function ManageScreen({ navigation, route }: Screen<'Manage'>) {
 /** Opens appearance and saved-card settings. */
 export function SettingsScreen({ navigation }: Screen<'Settings'>) {
   const { preferences } = useRuntime();
-  const { ready, mockPlan } = usePreferences();
-  const colors = usePalette();
+  const { mockPlan } = usePreferences();
   return <Surface title="Settings" onBack={navigation.goBack}>
     <Label tone="dim" style={[textInset, { marginTop: 4 }]}>
       Choose how NextBranch looks and manage your saved platforms.
     </Label>
-    <View style={[ui.row, { minHeight: 44, gap: 12, paddingHorizontal: 14, paddingVertical: 10,
-      marginBottom: 8, borderRadius: 12, backgroundColor: colors.surface }]}>
-      <Label style={ui.flex}>Dark Mode</Label>
-      <Switch accessibilityLabel="Dark Mode" accessibilityRole="switch" disabled={!ready}
-        hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
-        value={colors.bg === paletteFor(false).bg}
-        onValueChange={enabled => preferences.setInterfaceTheme(enabled ? 'dark' : 'light')}
-        trackColor={{ true: colors.selected }} />
-    </View>
     <Result title="Appearance" detail="Card display styles" onPress={() => navigation.navigate('Appearance')} />
     <Result title="Manage cards" detail="Customise, reorder or remove platforms" onPress={() => navigation.navigate('Manage')} />
     {mockPlan && <Result title="Plans" detail="TestFlight Free and Pro" onPress={() => navigation.navigate('Plans')} />}
+    {preferences.canResetOnboarding() && <Result title="Restart onboarding" detail="Clear test data and start over" onPress={() => {
+      Alert.alert('Restart onboarding?', 'This clears your saved and paused platforms, recent stations, and display settings, and switches your test plan to Free.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Restart', style: 'destructive', onPress: async () => {
+          const { mockTrialEndsAt } = preferences.get();
+          if (await preferences.resetOnboarding()) {
+            navigation.popToTop();
+            if (mockTrialEndsAt !== undefined) await removeTrialReminder();
+          }
+        } },
+      ]);
+    }} />}
     <Result title="About and privacy" detail="Beta feedback, data use and coverage" onPress={() => navigation.navigate('About')} />
   </Surface>;
 }
@@ -238,45 +264,51 @@ export function SettingsScreen({ navigation }: Screen<'Settings'>) {
 /** Switches the local TestFlight plan and optionally finishes a pending save. */
 export function PlansScreen({ navigation, route }: Screen<'Plans'>) {
   const { preferences, discovery } = useRuntime();
-  const { mockPlan } = usePreferences();
+  const { mockPlan, mockTrialEndsAt } = usePreferences();
   const pending = route.params?.pendingSave;
+  const openWidgetSetup = () => navigation.navigate('WidgetSetup');
   const tryPro = () => {
     preferences.setMockPlan('pro');
     if (pending) {
       const result = preferences.save(pending);
       if (result === 'saved' || result === 'duplicate') {
         AccessibilityInfo.announceForAccessibility('Pro is active. Platform saved.');
-        navigation.popToTop();
+        // Complete the pending save flow while keeping Home below optional setup.
+        const home = navigation.getState().routes.find(entry => entry.name === 'Home');
+        navigation.reset({ index: 1, routes: [{ name: 'Home', key: home?.key }, { name: 'WidgetSetup' }] });
         return;
       }
     }
     AccessibilityInfo.announceForAccessibility('Pro is active');
+    openWidgetSetup();
   };
   return <Surface title="Plans" onBack={navigation.goBack}>
-    <Label tone="dim" style={textInset}>
-      These are TestFlight mock plans. Switching plans is free and takes effect on this device.
-    </Label>
-    <Label bold style={textInset}>Current mock plan · {mockPlan === 'pro' ? 'Pro' : 'Free'}</Label>
-    {pending && <View style={textInset}>
-      <Label bold accessibilityRole="header" style={{ marginBottom: 6 }}>{identity(pending, discovery)}</Label>
-      <Label tone="dim" style={{ marginBottom: 8 }}>
-        {mockPlan === 'free' ? 'Your Free slots are full. Replace a saved platform or try Pro to keep more active cards.'
-          : 'Your Pro slots are full. Replace a saved platform to finish this save.'}
-      </Label>
-      <Action onPress={() => navigation.navigate('Manage', { replacement: pending })}>Replace a saved platform</Action>
-    </View>}
-    <Label bold size={18} accessibilityRole="header" style={{ marginBottom: 5 }}>Free</Label>
-    <Label tone="dim" style={textInset}>Two active platform cards, a sample ad on Home and a locked widget.</Label>
-    {mockPlan === 'pro' && <View style={textInset}>
-      <Action onPress={() => {
-        preferences.setMockPlan('free');
-        AccessibilityInfo.announceForAccessibility('Free is active');
-      }}>Switch to Free</Action>
-    </View>}
-    <Label bold size={18} accessibilityRole="header" style={{ marginBottom: 5 }}>Pro</Label>
-    <Label tone="dim" style={textInset}>Seven active platform cards, the Saved Platforms widget and ad-free Home.</Label>
-    <Label style={textInset}>Example prices · £8.99/year or £1.49/month</Label>
-    {mockPlan === 'free' && <View style={textInset}><Action primary onPress={tryPro}>Try Pro</Action></View>}
+    <View style={{ gap: 12 }}>
+      <Label bold>Current mock plan · {mockPlan === 'pro' ? 'Pro' : 'Free'}</Label>
+      {mockTrialEndsAt !== undefined && <Label tone="dim">
+        {Date.now() < mockTrialEndsAt
+          ? `Simulated trial ends on ${mockBillingDate(mockTrialEndsAt)}. Then ${mockMonthlyPrice} in the simulation.`
+          : `Simulated monthly Pro · ${mockMonthlyPrice}.`} No real charges.
+      </Label>}
+      {pending && <View style={{ gap: 8 }}>
+        <Label bold accessibilityRole="header">{identity(pending, discovery)}</Label>
+        <Label tone="dim">
+          {mockPlan === 'free' ? 'Your Free slots are full. Replace a saved platform or try Pro to keep more active cards.'
+            : 'Your Pro slots are full. Replace a saved platform to finish this save.'}
+        </Label>
+        <Action onPress={() => navigation.navigate('Manage', { replacement: pending })}>Replace a saved platform</Action>
+      </View>}
+      <PlanComparison />
+      {mockPlan === 'pro' ? <>
+        <Label tone="dim">Switching to Free may pause extra cards. They stay saved and can be reactivated.</Label>
+        <Action onPress={async () => {
+          preferences.setMockPlan('free');
+          AccessibilityInfo.announceForAccessibility('Free is active');
+          if (mockTrialEndsAt !== undefined) await removeTrialReminder();
+        }}>{mockTrialEndsAt !== undefined ? 'Cancel and switch to Free' : 'Switch to Free'}</Action>
+        <Action onPress={openWidgetSetup}>Widget setup</Action>
+      </> : <MockPurchase onActivate={tryPro} />}
+    </View>
   </Surface>;
 }
 

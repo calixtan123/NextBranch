@@ -4,10 +4,9 @@ import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-na
 import Svg, { Circle, Defs, FeGaussianBlur, Filter, Path, Pattern, Rect } from 'react-native-svg';
 import { byId } from '../../src/lib/northern/stations';
 import type { AppStation } from '../../src/lib/catalogue';
-import { serviceCapability } from '../../src/lib/catalogue/capability';
 import { londonTime } from '../../src/lib/northern/time';
 import {
-  boardRows, boardStatus, departureIdentity, glyphAdvance, glyphHeight, layoutFor, matrixDotSize, matrixDotStep, matrixWidth, unassignedCount, wrapMatrix,
+  glyphAdvance, glyphHeight, layoutFor, matrixDotSize, matrixDotStep, matrixWidth, platformBoardData, wrapMatrix, type PlatformLiveState,
 } from './board-model';
 import { boardPalette } from './board-palette';
 import type { Selection } from './catalogue';
@@ -15,7 +14,6 @@ import { LineLabels } from './LineLabels';
 import { lineLabels, platformPickerTitle } from './line-presentation';
 import { glyphs } from './glyphs';
 import type { Style } from './preferences';
-import { type createStationOwner } from './station-owner';
 import { Action, Label, ui, usePalette, type CardPressInteraction } from './theme';
 
 const { amber, modern } = boardPalette;
@@ -26,8 +24,7 @@ const modernTimeWidth = 88;
 const dotRadius = matrixDotSize * .3;
 const dotEdge = matrixDotSize - 2 * dotRadius;
 const emptyCopy = 'No departures currently assigned to this platform';
-type Row = ReturnType<typeof boardRows>[number] & { identity: string };
-type LiveState = ReturnType<ReturnType<typeof createStationOwner>['get']>;
+type Row = ReturnType<typeof platformBoardData>['rows'][number];
 
 function roundedDot(x: number, y: number) {
   return `M${x + dotRadius},${y}h${dotEdge}q${dotRadius},0 ${dotRadius},${dotRadius}` +
@@ -69,13 +66,14 @@ const Led = memo(function Led({ value, scale }: { value: string; scale: number }
   </View>;
 });
 
-function rowLabel(row: Row, index: number, expanded: boolean) {
+function rowLabel(row: Pick<Row, 'identity' | 'countdown'>, index: number, expectedArrival?: string) {
   return [String(index + 1), row.identity, row.countdown,
-    expanded ? `Expected at ${londonTime(row.expectedArrival)} London time` : null].filter(Boolean).join(', ');
+    expectedArrival ? `Expected at ${londonTime(expectedArrival)} London time` : null].filter(Boolean).join(', ');
 }
 
-function TrainRow({ row, index, style, width, expanded, last }: {
-  row: Row; index: number; style: Style; width: number; expanded: boolean; last: boolean;
+function TrainRow({ row, index, style, width, expectedArrival, last }: {
+  row: Pick<Row, 'identity' | 'countdown'>; index: number; style: Style; width: number;
+  expectedArrival?: string; last: boolean;
 }) {
   const { fontScale } = useWindowDimensions();
   const isAmber = style === 'amber';
@@ -91,10 +89,10 @@ function TrainRow({ row, index, style, width, expanded, last }: {
   const stacked = fontScale > 1.35 || (!isAmber && width > 0 && width < modernStackWidth * Math.max(1, fontScale));
   const modernCountdown = !isAmber && <Text style={[styles.modernGlow, styles.modernCountdown,
     !stacked && styles.rightAligned]}>{countdown}</Text>;
-  const expected = expanded && <Text style={isAmber
+  const expected = expectedArrival && <Text style={isAmber
     ? { color: board.text, fontFamily: 'Avenir Next', fontSize: 10, opacity: .82 }
-    : styles.modernExpected}>{londonTime(row.expectedArrival)}</Text>;
-  return <View accessible accessibilityLabel={rowLabel(row, index, expanded)}
+    : styles.modernExpected}>{londonTime(expectedArrival)}</Text>;
+  return <View accessible accessibilityLabel={rowLabel(row, index, expectedArrival)}
     style={[ui.row, {
       minHeight: 37, paddingVertical: 3, gap, alignItems: stacked ? 'flex-start' : 'center',
       borderBottomWidth: last ? 0 : 1, borderBottomColor: board.rule,
@@ -111,7 +109,7 @@ function TrainRow({ row, index, style, width, expanded, last }: {
           : [styles.modernGlow, styles.modernIdentity]}>{text}</Text>}
       {stacked && (isAmber
         ? <Text style={{ color: board.text, fontFamily: 'Avenir Next', fontSize: 14 }}>
-          {countdown}{expanded && ' · ' + londonTime(row.expectedArrival)}
+          {countdown}{expectedArrival && ' · ' + londonTime(expectedArrival)}
         </Text>
         : <>{modernCountdown}{expected}</>)}
     </View>
@@ -128,9 +126,35 @@ function TrainRow({ row, index, style, width, expanded, last }: {
 /** Formats a catalogue selection independently of feed content. */
 export const platformName = (selection: Selection) => platformPickerTitle(selection.direction, selection.platform);
 
+/** Presents a labelled example or saved board preview without implying live board status. */
+export function PlatformPreview({ label, station, platform, style, rows, emptyMessage = 'Departures appear when available' }: {
+  label: string; station: string; platform: string; style: Style; emptyMessage?: string;
+  rows: readonly { destination: string; countdown: string }[];
+}) {
+  const colors = usePalette();
+  const board = boardPalette[style];
+  const [width, setWidth] = useState(0);
+  return <View style={{ borderRadius: 12, overflow: 'hidden', borderWidth: 1, borderColor: colors.border }}>
+    <View style={{ backgroundColor: colors.surface, paddingHorizontal: 16, paddingVertical: 16, gap: 8 }}>
+      <Label size={12} tone="dim">{label}</Label>
+      <Label size={19} bold>{station}</Label>
+      <Label size={14} tone="dim">{platform}</Label>
+    </View>
+    <View style={{ backgroundColor: board.background, paddingHorizontal: 16, paddingVertical: 8,
+      borderTopWidth: 1, borderColor: board.frame }}>
+      <View onLayout={event => setWidth(event.nativeEvent.layout.width)}>
+        {rows.length ? rows.map(({ destination, countdown }, index) => <TrainRow key={index}
+          row={{ identity: destination, countdown }} index={index} style={style} width={width}
+          last={index === rows.length - 1} />)
+          : <Label size={13} style={{ color: board.text, paddingVertical: 8 }}>{emptyMessage}</Label>}
+      </View>
+    </View>
+  </View>;
+}
+
 /** Shared Home and detail board, including stale or partial matching snapshots. */
 export function PlatformBoard({ selection, style, state, now, online, limited, expanded = false, onOpen, onReview, station, pressInteraction }: {
-  selection: Selection; style: Style; state: LiveState; now: number; online: boolean; limited: boolean; expanded?: boolean;
+  selection: Selection; style: Style; state: PlatformLiveState; now: number; online: boolean; limited: boolean; expanded?: boolean;
   pressInteraction?: CardPressInteraction;
   onOpen?: () => void; onReview: () => void; station?: AppStation;
 }) {
@@ -138,38 +162,10 @@ export function PlatformBoard({ selection, style, state, now, online, limited, e
   const [width, setWidth] = useState(0);
   const [surface, setSurface] = useState({ width: 0, height: 0 });
   const name = station?.station_name ?? byId.get(selection.stationId)?.name ?? selection.stationId;
-  const matchingPlatforms = station?.platforms.filter(item => selection.physicalPlatformId
-    ? item.platform_id === selection.physicalPlatformId
-    : item.platform_number === selection.platform && item.cardinal_direction === selection.direction);
-  const platform = matchingPlatforms?.length === 1 ? matchingPlatforms[0] : undefined;
+  const { platform, rows, status, caveats, unknown, assignmentCopy } =
+    platformBoardData(selection, station, state, now, online, limited, expanded ? 5 : 3);
   const lineNames = platform ? [...new Set(platform.services.map(service => service.line_name))].join(' · ') : 'Northern line';
-  const departureCoverage = platform?.services.some(service => service.line_id === 'national-rail')
-    ? 'TfL departures only' : null;
-  const details = platform?.services.map(service => {
-    const capability = serviceCapability(station!, platform, service);
-    if (capability.feed !== 'unsupported') return null;
-    const coverage = 'Live departures unsupported';
-    return [service.line_name, service.direction_towards.trim() ? 'Towards ' + service.direction_towards : null, coverage]
-      .filter(Boolean).join(' · ');
-  });
-  const caveats = [...new Set([departureCoverage, ...details ?? []].filter((detail): detail is string => Boolean(detail)))];
-  const rows = boardRows(state.snapshot, selection, now, expanded ? 5 : 3)
-    .map(row => ({ ...row, identity: departureIdentity(row, platform?.services) }));
   const board = boardPalette[style];
-  const capabilities = platform?.services.map(service => serviceCapability(station!, platform, service));
-  const relevantFeeds = platform?.services
-    .filter((_service, index) => capabilities![index].feed === 'supported')
-    .map(service => ({ lineId: service.line_id, stopAreaId: service.stop_area_naptan_code }));
-  let status = boardStatus(state, now, online, relevantFeeds, limited);
-  const unknown = state.snapshot?.station.id === selection.stationId ? unassignedCount(state.snapshot, now) : 0;
-  const assignmentCopy = unknown === 1 ? '1 station prediction awaits platform assignment'
-    : `${unknown} station predictions await platform assignment`;
-  if (online && !limited && !state.error && !state.pending && capabilities?.length && !relevantFeeds?.length) {
-    status = { tone: 'dim', label: capabilities.every(capability => capability.feed === 'unsupported')
-      ? 'Live departures unsupported' : 'Live departures awaiting verification' };
-  } else if (status.tone === 'success' && !rows.length && unknown > 0) {
-    status = { tone: 'warning', label: assignmentCopy };
-  }
   const cooldown = limited && status.tone === 'warning';
   const emptyStatus = status.tone === 'success' ? emptyCopy : status.label;
   const count = rows.length + (rows.length === 1 ? ' upcoming train' : ' upcoming trains');
@@ -205,7 +201,7 @@ export function PlatformBoard({ selection, style, state, now, online, limited, e
       </View>
       <View onLayout={event => setWidth(event.nativeEvent.layout.width)}>
         {rows.map((row, index) => <TrainRow key={row.id} row={row} index={index} style={style}
-          width={width} expanded={expanded} last={index === rows.length - 1} />)}
+          width={width} expectedArrival={expanded ? row.expectedArrival : undefined} last={index === rows.length - 1} />)}
         {!rows.length && <Label size={12} accessible={cooldown ? !onOpen : undefined} style={{ color: board.text, padding: 8 }}>
           {emptyStatus}
         </Label>}
@@ -223,7 +219,7 @@ export function PlatformBoard({ selection, style, state, now, online, limited, e
       {caveats.join('\n')}
     </Label>}
   </>;
-  const description = [...new Set([name, platformName(selection), lineNames, ...rows.map((row, index) => rowLabel(row, index, false)),
+  const description = [...new Set([name, platformName(selection), lineNames, ...rows.map((row, index) => rowLabel(row, index)),
     !rows.length ? emptyStatus : null, ...caveats, status.label].filter(Boolean))].join('. ');
   return <View style={{
     backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1,
